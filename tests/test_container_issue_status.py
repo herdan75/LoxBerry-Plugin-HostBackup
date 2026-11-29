@@ -18,6 +18,7 @@ TASK = "backup-test.log"
 FUNCTIONS = (
     "restart_journal_path_is_safe", "restart_journal_update", "restart_journal_create",
     "verify_stopped_docker_targets", "log_dirs", "task_log_path", "task_status",
+    "valid_backup_id", "verification_backup_id_for_task",
 )
 FIXTURE = r'''
 docker_recovery_state() {

@@ -100,7 +100,8 @@ class FailureAcknowledgementTests(unittest.TestCase):
         before = self.report()
         self.assertEqual(before["last_failure"]["state"], "interrupted")
         overview.acknowledge_failure(self.state, before["last_failure_token"])
-        self.run_shell('task_status backup-latest.log 1', ("log_dirs", "task_log_path", "task_status"))
+        self.run_shell('task_status backup-latest.log 1', ("log_dirs", "task_log_path", "task_status",
+                                                       "valid_backup_id", "verification_backup_id_for_task"))
         stored = json.loads((self.state / "tasks/backup-latest.log.json").read_text())
         self.assertEqual(stored["state"], "failed")
         self.assertEqual(stored["process_missing_origin"], {key: data[key] for key in ("updated_at", "pid", "process_start_ticks")})

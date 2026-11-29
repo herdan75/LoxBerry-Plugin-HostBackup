@@ -495,7 +495,7 @@ save_config() {
 }
 
 json_escape() {
-  perl -MJSON::PP -e 'print encode_json($ARGV[0] // "")' "$1"
+  perl -MJSON::PP -e 'print encode_json($ARGV[0] // "")' -- "$1"
 }
 
 backup_root() {
@@ -736,6 +736,15 @@ notify_hostbackup() {
   }
 }
 
+backup_available_mb() {
+  # GNU df on LoxBerry: requesting ONE field also handles SMB names containing
+  # spaces. Accept a single unsigned integer that fits shell arithmetic.
+  local value
+  value="$(LC_ALL=C df --output=avail -BM -- "$1" 2>/dev/null | awk 'NR==2 && NF==1 { sub(/M$/, "", $1); print $1 } END { if (NR != 2) exit 1 }')" || return 1
+  [[ "$value" =~ ^(0|[1-9][0-9]{0,17})$ ]] || return 1
+  printf '%s\n' "$value"
+}
+
 backup_target_info() {
   local configured root probe fs_type source available_mb backup_mode status message linux_fs mode verify_message mountpoint majmin
   configured="$(json_get_string backup_root)"
@@ -767,14 +776,13 @@ EOF
 
   root="$(backup_root)"
   probe="$root"
-  fs_type="$(current_mount_value "$probe" FSTYPE)"
-  source="$(current_mount_value "$probe" SOURCE)"
-  mountpoint="$(current_mount_value "$probe" TARGET)"
-  majmin="$(current_mount_value "$probe" 'MAJ:MIN')"
-  available_mb="$(df -Pm "$probe" 2>/dev/null | awk 'NR==2 {print $4}')"
+  fs_type="$(current_mount_value "$probe" FSTYPE)" || fs_type=""
+  source="$(current_mount_value "$probe" SOURCE)" || source=""
+  mountpoint="$(current_mount_value "$probe" TARGET)" || mountpoint=""
+  majmin="$(current_mount_value "$probe" 'MAJ:MIN')" || majmin=""
+  available_mb="$(backup_available_mb "$probe")" || available_mb=null
   [ -n "$fs_type" ] || fs_type="unknown"
   [ -n "$source" ] || source="unknown"
-  [ -n "$available_mb" ] || available_mb=0
 
   linux_fs=false
   if printf '%s\n' "$fs_type" | grep -Eq '^(ext2|ext3|ext4|xfs|btrfs)$'; then
@@ -786,6 +794,10 @@ EOF
   if ! verify_message="$(verify_backup_target "$root" false 2>&1)"; then
     status="error"
     message="$verify_message"
+    available_mb=null
+  elif [ "$available_mb" = null ]; then
+    status="error"
+    message="Freier Speicher nicht ermittelbar. Bitte die Einbindung des Backup-Ziels pruefen."
   elif [ "$mode" = "network-compatible" ]; then
     status="info"
     message="Hinweis: Dateisicherung mit reduzierten Metadaten (Network Compatible) ist aktiv. ACLs und Hardlinks werden uebertragen, xattrs und File Capabilities jedoch bewusst nicht."
@@ -818,7 +830,7 @@ install_schedule() {
   require_root_for_write
   local cron_file="/etc/cron.d/loxberryhostbackup"
   local enabled mode time_value weekday weekdays monthday monthdays months month_field hour minute dom dow command_line
-  local day fallback_start fallback_day normalized_monthdays backend_command
+  local day latest_long_day fallback_day normalized_monthdays backend_command
   local -a days
   enabled="$(json_get_bool schedule_enabled)"
   if [ "$enabled" != "true" ]; then
@@ -866,7 +878,7 @@ install_schedule() {
     month_field="*"
   elif [ "$mode" = "monthly" ]; then
     normalized_monthdays=","
-    fallback_start=32
+    latest_long_day=0
     IFS=',' read -r -a days <<< "$monthdays"
     for day in "${days[@]}"; do
       case "$day" in
@@ -874,13 +886,15 @@ install_schedule() {
         *) continue ;;
       esac
       case "$normalized_monthdays" in *",$day,"*) ;; *) normalized_monthdays="${normalized_monthdays}${day}," ;; esac
-      if [ "$day" -ge 29 ] && [ "$day" -lt "$fallback_start" ]; then
-        fallback_start="$day"
+      if [ "$day" -ge 29 ] && [ "$day" -gt "$latest_long_day" ]; then
+        latest_long_day="$day"
       fi
     done
-    if [ "$fallback_start" -le 31 ]; then
+    # Cron must wake on every possible month end below the largest selected
+    # day. schedule_run filters the extra dates before starting any backup.
+    if [ "$latest_long_day" -ge 29 ]; then
       fallback_day=28
-      while [ "$fallback_day" -le "$fallback_start" ]; do
+      while [ "$fallback_day" -lt "$latest_long_day" ]; do
         case "$normalized_monthdays" in *",$fallback_day,"*) ;; *) normalized_monthdays="${normalized_monthdays}${fallback_day}," ;; esac
         fallback_day=$((fallback_day + 1))
       done
@@ -978,6 +992,17 @@ valid_task_name() {
   case "$1" in *[!A-Za-z0-9._-]*|.*|*..*|*/*) return 1 ;; esac
 }
 
+verification_backup_id_for_task() {
+  local task="$1" backup_id
+  valid_task_name "$task" || return 0
+  # start_integrity_check appends epoch and PID to the complete backup ID.
+  # This identifies its backup, not an immutable report or the original root.
+  [[ "$task" =~ ^verify-(.+)-[0-9]+-[0-9]+\.log$ ]] || return 0
+  backup_id="${BASH_REMATCH[1]}"
+  valid_backup_id "$backup_id" || return 0
+  printf '%s' "$backup_id"
+}
+
 task_state_path() {
   valid_task_name "$1" || return 1
   printf '%s/%s.json\n' "$TASK_DIR" "$1"
@@ -1016,7 +1041,22 @@ task_state_write() {
       local $/; $previous = eval { decode_json(<$current>) }; close $current or die $!;
       $previous = {} unless ref($previous) eq "HASH" && ($previous->{task} // "") eq $task;
     }
-    if (length($expected_state // "")) {
+    if (($expected_state // "") eq "if_process_missing") {
+      # Recheck the CURRENT record under its existing write lock. A worker may
+      # have registered its PID, finished, or started a new run since the poll.
+      exit 0 unless ($previous->{state} // "") =~ /\A(?:running|queued)\z/;
+      my $owner = $previous->{pid} // 0;
+      my $updated = $previous->{updated_at} // 0;
+      exit 0 if $previous->{state} eq "queued" && !$owner &&
+        $updated =~ /\A[0-9]+\z/ && time() - $updated < 300;
+      if ($owner =~ /\A[0-9]+\z/ && $owner > 1 && open(my $proc, "<", "/proc/$owner/stat")) {
+        local $/; my $record = <$proc> // ""; close $proc;
+        if ($record =~ /\A.*\)\s+(.*)\z/s) {
+          my @fields = split /\s+/, $1;
+          exit 0 if defined($fields[19]) && $fields[19] eq ($previous->{process_start_ticks} // "");
+        }
+      }
+    } elsif (length($expected_state // "")) {
       exit 0 unless ($previous->{state} // "") eq $expected_state;
     }
     my @issues;
@@ -1167,9 +1207,11 @@ run_with_heartbeat() {
 
 export_lock_held() {
   local lock_file="$1"
+  [ ! -L "$lock_file" ] || return 0
   [ -e "$lock_file" ] || return 1
-  [ ! -L "$lock_file" ] && [ -f "$lock_file" ] || return 0
-  if ( flock -n 9 ) 9>"$lock_file"; then
+  [ -f "$lock_file" ] || return 0
+  # Downloads hold shared locks; only an exclusive writer is an active export.
+  if ( flock -sn 9 ) 9<"$lock_file"; then
     return 1
   fi
   return 0
@@ -3090,6 +3132,7 @@ docker_preflight_status() {
 
 preflight_backup() {
   local root available_mb docker_running excludes_count status warnings_json notices_json checks_json rsync_available target_writable backup_mode fs_type mode probe_ok target_ok target_message copy_tool_name
+  local space_known=false space_value="unbekannt" space_message="Freier Speicher nicht ermittelbar. Bitte die Einbindung des Backup-Ziels pruefen und die Vorpruefung wiederholen."
   local docker_state docker_required=false docker_ok=true docker_applicable=true docker_informational=false docker_message="" docker_value="" docker_targets docker_type
   local docker_selection_ok=true docker_selected=0
   local full_baseline_required baseline_estimate_mb baseline_required_mb baseline_space_ok baseline_reference estimate_backup estimate_bytes baseline_check_value available_inodes
@@ -3125,7 +3168,14 @@ preflight_backup() {
   if [ "$source_ok" = true ]; then
     while IFS= read -r notice; do notices+=("$notice"); done < <(printf '%s' "$source_json" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin).get("notices",[])))')
   fi
-  available_mb="$(df -Pm "$root" 2>/dev/null | awk 'NR==2 {print $4}')"
+  available_mb=null
+  if [ "$target_ok" = true ] && available_mb="$(backup_available_mb "$root")"; then
+    space_known=true
+    space_value="$available_mb"
+    space_message=""
+  else
+    available_mb=null
+  fi
   inode_result="$(backup_inode_status "$root")" || inode_result='-1 -1 invalid'
   read -r total_inodes available_inodes inode_status <<< "$inode_result"
   case "$inode_status" in
@@ -3141,10 +3191,7 @@ preflight_backup() {
     inode_informational=true
     notices+=("Hinweis: Freie Inodes sind $inode_check_value. Die Inode-Verfuegbarkeit kann nicht vorab geprueft werden; die anderen Ziel- und Speicherpruefungen bleiben aktiv.")
   fi
-  fs_type="$(current_mount_value "$root" FSTYPE)"
-  case "$available_mb" in
-    ''|*[!0-9]*) available_mb=0 ;;
-  esac
+  fs_type="$(current_mount_value "$root" FSTYPE)" || fs_type=""
   full_baseline_required=false
   baseline_estimate_mb=0
   baseline_required_mb=0
@@ -3166,7 +3213,9 @@ preflight_backup() {
         estimate_bytes="$(manifest_field "$estimate_backup/manifest.json" size_bytes 2>/dev/null || true)"
         if read -r baseline_estimate_mb baseline_required_mb < <(baseline_space_requirement_mb "$estimate_bytes"); then
           baseline_check_value="vollstaendige Basiskopie; Schaetzung ${baseline_estimate_mb} MB; mit Reserve mindestens ${baseline_required_mb} MB"
-          if [ "$available_mb" -lt "$baseline_required_mb" ]; then
+          if [ "$space_known" != true ]; then
+            baseline_space_ok=null
+          elif [ "$available_mb" -lt "$baseline_required_mb" ]; then
             baseline_space_ok=false
           fi
         fi
@@ -3264,6 +3313,12 @@ preflight_backup() {
   elif [ "$rsync_available" != "true" ] || [ "$target_writable" != "true" ] || [ "$probe_ok" != "true" ]; then
     status="error"
     warnings_json="$(perl -MJSON::PP -e 'print encode_json([$ARGV[0]])' "${target_message:-${METADATA_PROBE_MESSAGE:-Pflichtcheck fehlgeschlagen: rsync, Zielidentitaet, Schreibzugriff oder Metadatenprobe.}}")"
+  elif [ "$space_known" != true ]; then
+    status="error"
+    warnings_json="[$(json_escape "$space_message")]"
+  elif [ "$available_mb" -eq 0 ]; then
+    status="error"
+    warnings_json='["Das Backup-Ziel ist voll (0 MB frei). Bitte freien Speicher bereitstellen und die Vorpruefung wiederholen."]'
   elif [ "$inode_space_ok" != true ]; then
     status="error"
     warnings_json='["Auf dem Backup-Ziel sind keine freien Inodes mehr verfuegbar. Neue Dateien koennen nicht angelegt werden."]'
@@ -3297,13 +3352,13 @@ preflight_backup() {
   checks_json="$(cat <<EOF
 [
   {"name":"Kopierwerkzeug ($copy_tool_name) verfuegbar","ok":$rsync_available},
-  {"name":"Backup-Ziel beschreibbar","ok":$target_writable},
+  {"name":"Backup-Ziel beschreibbar","ok":$target_writable,"details":$(json_escape "$target_message")},
   {"name":"Backup-Modus","ok":true,"value":"$backup_mode"},
   {"name":"Metadaten-Modus","ok":$probe_ok,"value":"$mode","details":$(json_escape "${METADATA_PROBE_MESSAGE:-}")},
   {"name":"Portables Repository und Wiederherstellungsschluessel","ok":$repository_ok,"details":$(json_escape "$repository_message")},
   {"name":"Datenquellen-Auswahl","ok":$source_ok,"details":$(json_escape "$source_message")},
-  {"name":"Dateisystem","ok":true,"value":"$fs_type"},
-  {"name":"Freier Speicher MB","ok":$([ "$available_mb" -ge 1024 ] && echo true || echo false),"value":"$available_mb"},
+  {"name":"Dateisystem","ok":$([ -n "$fs_type" ] && echo true || echo null),"value":$(json_escape "${fs_type:-unbekannt}")},
+  {"name":"Freier Speicher MB","ok":$([ "$space_known" = true ] && [ "$available_mb" -ge 1024 ] && echo true || echo false),"value":$(json_escape "$space_value"),"details":$(json_escape "$space_message")},
   {"name":"Speicher fuer Snapshot-Basiskopie","ok":$baseline_space_ok,"value":$(json_escape "$baseline_check_value")},
   {"name":"Freie Inodes","ok":$inode_space_ok,"value":$(json_escape "$inode_check_value"),"informational":$inode_informational},
   {"name":"Docker im LoxBerry-Kontext","ok":$docker_ok,"value":$(json_escape "$docker_value"),"details":$(json_escape "$docker_message"),"state":$(json_escape "$docker_state"),"required":$docker_required,"applicable":$docker_applicable,"informational":$docker_informational},
@@ -4018,8 +4073,10 @@ show_task_log() {
 task_status() {
   local task="$1"
   local lines="${2:-400}"
-  local max_bytes path size mtime state content_b64 recent_log backup_id info status message now state_file phase state_value container_issues
+  local max_bytes path size mtime state content_b64 recent_log backup_id info status message now state_file phase state_value container_issues verification_backup_id missing_import_log=false
   path="$(task_log_path "$task")"
+  state_file="$(task_state_path "$task")"
+  [ ! -L "$path" ] || { echo "Task log not found: $task" >&2; exit 14; }
   if [ ! -f "$path" ] || [ -L "$path" ] || [ ! -r "$path" ]; then
     case "$task" in
       export-*.log)
@@ -4042,6 +4099,10 @@ task_status() {
             state="failed"
             message="Export ist fehlgeschlagen. Das Export-Log wurde nicht gefunden; der Status wurde ueber export-info ermittelt."
             ;;
+          interrupted)
+            state="failed"
+            message="Der Export wurde unterbrochen. Es gibt eine unfertige Exportdatei, aber keinen laufenden lokalen Export. Bitte den Export erneut erstellen."
+            ;;
           *)
             echo "Task log not found: $task" >&2
             exit 14
@@ -4052,6 +4113,8 @@ task_status() {
 {
   "task": $(json_escape "$task"),
   "state": $(json_escape "$state"),
+  "verification_backup_id": "",
+  "log_available": false,
   "size": 0,
   "mtime": $now,
   "now": $now,
@@ -4061,58 +4124,65 @@ EOF
         return 0
         ;;
       import-*.log)
-        now="$(date +%s)"
-        message="Import-Log wurde noch nicht gefunden. Der Import kann noch starten oder bereits laufen."
-        content_b64="$(printf '%s\n' "$message" | base64 -w 0)"
-        cat <<EOF
-{
-  "task": $(json_escape "$task"),
-  "state": "running",
-  "size": 0,
-  "mtime": $now,
-  "now": $now,
-  "content_b64": $(json_escape "$content_b64")
-}
-EOF
-        return 0
+        # Runtime cleanup can remove an old log while its task history remains.
+        # Without a matching saved record there is no evidence of a running import.
+        [ "$(task_state_value "$task" task 2>/dev/null || true)" = "$task" ] ||
+          { echo "Kein Importprotokoll oder gespeicherter Status für diesen Vorgang." >&2; exit 14; }
+        missing_import_log=true
         ;;
     esac
-    echo "Task log not found: $task" >&2
-    exit 14
+    [ "$missing_import_log" = true ] || { echo "Task log not found: $task" >&2; exit 14; }
   fi
+  verification_backup_id="$(verification_backup_id_for_task "$task")"
   max_bytes=32768
   size="$(stat -c '%s' "$path" 2>/dev/null || echo 0)"
   mtime="$(stat -c '%Y' "$path" 2>/dev/null || echo 0)"
   state="running"
   phase=""
-  state_file="$(task_state_path "$task" 2>/dev/null || true)"
   if [ -n "$state_file" ] && [ -f "$state_file" ] && [ ! -L "$state_file" ] && [ -r "$state_file" ]; then
     state_value="$(task_state_value "$task" state 2>/dev/null || true)"
     phase="$(task_state_value "$task" phase 2>/dev/null || true)"
-    case "$state_value" in running|queued|finished|failed|stopped|cleanup_failed) state="$state_value" ;; esac
+    case "$state_value" in
+      running|queued|finished|failed|stopped|cleanup_failed) state="$state_value" ;;
+      *) [ "$missing_import_log" != true ] || { echo "Importstatus nicht verfügbar." >&2; exit 14; } ;;
+    esac
     if { [ "$state" = "running" ] || [ "$state" = "queued" ]; } && ! task_process_is_current "$task"; then
-      state="failed"
-      phase="process_missing"
-      task_state_write "$task" failed "$phase" "$path" "$$" 21 || true
+      task_state_write "$task" failed process_missing "$path" "$$" 21 if_process_missing || return 14
+      state="$(task_state_value "$task" state)" || return 14
+      phase="$(task_state_value "$task" phase)" || return 14
     fi
+  elif [ "$missing_import_log" = true ]; then
+    echo "Importstatus nicht verfügbar." >&2; exit 14
   fi
-  recent_log="$(tail -c 65536 "$path" 2>/dev/null || true)"
-  if { [ ! -f "$state_file" ] || [ -L "$state_file" ] || [ ! -r "$state_file" ]; } && grep -qE ' (Backup|Restore|Export|Import) .* (finished|completed)$' <<< "$recent_log"; then
-    state="finished"
-  elif { [ ! -f "$state_file" ] || [ -L "$state_file" ] || [ ! -r "$state_file" ]; } && grep -qE ' (Backup|Restore|Export|Import) .* failed' <<< "$recent_log"; then
-    state="failed"
-  elif { [ ! -f "$state_file" ] || [ -L "$state_file" ] || [ ! -r "$state_file" ]; } && grep -qE ' Backup .* stopped by user$' <<< "$recent_log"; then
-    state="stopped"
-  elif { [ ! -f "$state_file" ] || [ -L "$state_file" ] || [ ! -r "$state_file" ]; } && [ "$(( $(date +%s) - mtime ))" -gt 300 ]; then
-    state="stale"
+  if [ "$missing_import_log" = true ]; then
+    mtime="$(task_state_value "$task" updated_at 2>/dev/null || true)"
+    [[ "$mtime" =~ ^[0-9]+$ ]] || mtime=0
+    size=0
+    message="Kein lesbares Importprotokoll vorhanden. Angezeigt wird der gespeicherte Vorgangsstatus."
+    content_b64="$(printf '%s\n' "$message" | base64 -w 0)"
+  else
+    if [ ! -f "$state_file" ] || [ -L "$state_file" ] || [ ! -r "$state_file" ]; then
+      recent_log="$(tail -c 65536 "$path" 2>/dev/null || true)"
+      if grep -qE ' (Backup|Restore|Export|Import) .* (finished|completed)$' <<< "$recent_log"; then
+        state="finished"
+      elif grep -qE ' (Backup|Restore|Export|Import) .* failed' <<< "$recent_log"; then
+        state="failed"
+      elif grep -qE ' Backup .* stopped by user$' <<< "$recent_log"; then
+        state="stopped"
+      elif [ "$(( $(date +%s) - mtime ))" -gt 300 ]; then
+        state="stale"
+      fi
+    fi
+    content_b64="$(tail -c "$max_bytes" "$path" | tail -n "$lines" | base64 -w 0)"
   fi
-  content_b64="$(tail -c "$max_bytes" "$path" | tail -n "$lines" | base64 -w 0)"
   container_issues="$(task_container_issues "$task")" || container_issues='[]'
   cat <<EOF
 {
   "task": $(json_escape "$task"),
   "state": $(json_escape "$state"),
   "phase": $(json_escape "$phase"),
+  "verification_backup_id": $(json_escape "$verification_backup_id"),
+  "log_available": $([ "$missing_import_log" = true ] && printf false || printf true),
   "container_issues": $container_issues,
   "size": $size,
   "mtime": $mtime,
@@ -4135,10 +4205,11 @@ list_backups_raw() {
     my ($root, $lock_root, @log_dirs) = @ARGV;
     sub export_lock_held {
       my ($lock_path) = @_;
+      return 1 if -l $lock_path;
       return 0 unless -e $lock_path;
-      return 1 if -l $lock_path || !-f $lock_path;
-      open my $lfh, ">>", $lock_path or return 0;
-      my $locked = flock($lfh, LOCK_EX | LOCK_NB);
+      return 1 unless -f $lock_path;
+      open my $lfh, "<", $lock_path or return 1;
+      my $locked = flock($lfh, LOCK_SH | LOCK_NB);
       close $lfh;
       return $locked ? 0 : 1;
     }
@@ -4201,9 +4272,15 @@ list_backups_raw() {
       }
       return \%summary;
     }
-    opendir(my $dh, $root) or do { print "[]"; exit 0; };
+    opendir(my $dh, $root) or die "Backup-Verzeichnis kann nicht gelesen werden: $!\n";
     my @items;
-    for my $entry (sort readdir($dh)) {
+    my @entries = sort readdir($dh);
+    my %unfinished;
+    for my $name (@entries) {
+      next unless $name =~ /\A(.+)\.tar\.gz(?:\.(?:json|sha256))?\.tmp\.[0-9]+\z/;
+      $unfinished{$1} = 1 if -f "$root/$name" && !-l "$root/$name";
+    }
+    for my $entry (@entries) {
       next if $entry =~ /^\./;
       my $dir = "$root/$entry";
       next unless -d $dir && !-l $dir;
@@ -4224,8 +4301,7 @@ list_backups_raw() {
       }
       my $archive = "$root/$entry.tar.gz";
       my $lock = "$lock_root/export-$entry.lock";
-      my @tmp_archives = grep { -f $_ && !-l $_ } glob("$archive.tmp.*");
-      my $export_running = @tmp_archives || export_lock_held($lock);
+      my $export_running = export_lock_held($lock);
       my $log = log_summary($entry);
       my $export_log = export_log_summary($entry);
       if (($data->{status} || "") eq "running" && $log->{status}) {
@@ -4246,6 +4322,12 @@ list_backups_raw() {
         $data->{export_message} = -f $archive && !-l $archive
           ? "Export wird neu erstellt. Das bisherige Archiv bleibt bis zum Abschluss erhalten."
           : "Export wird erstellt";
+      } elsif ($unfinished{$entry}) {
+        $data->{export_status} = "interrupted";
+        $data->{export_size_bytes} = 0;
+        $data->{export_mtime} = 0;
+        $data->{previous_export_present} = (-f $archive && !-l $archive && -f "$archive.sha256" && !-l "$archive.sha256" && -f "$archive.json" && !-l "$archive.json") ? JSON::PP::true : JSON::PP::false;
+        $data->{export_message} = "Unfertige Exportdatei gefunden. Bitte den Export erneut erstellen.";
       } elsif (-f $archive && !-l $archive && -f "$archive.sha256" && !-l "$archive.sha256" && -f "$archive.json" && !-l "$archive.json") {
         my @ast = stat($archive);
         $data->{export_status} = "available";
@@ -4289,9 +4371,21 @@ export_cleanup_on_exit() {
   return "$failed"
 }
 
+is_export_work_file() {
+  local archive="$1" candidate="$2" suffix
+  case "$candidate" in
+    "$archive".tmp.*) suffix="${candidate#"$archive".tmp.}" ;;
+    "$archive".sha256.tmp.*) suffix="${candidate#"$archive".sha256.tmp.}" ;;
+    "$archive".json.tmp.*) suffix="${candidate#"$archive".json.tmp.}" ;;
+    *) return 1 ;;
+  esac
+  [[ "$suffix" =~ ^[0-9]+$ ]] && [ -f "$candidate" ] && [ ! -L "$candidate" ]
+}
+
 export_backup() {
   local backup_id="$1"
   local root target archive tmp lock_file checksum descriptor manifest_hash task log_file status validation checksum_tmp descriptor_tmp cleanup_trap
+  local leftover
   local -a tar_opts=()
   require_root_for_write
   require_backup_id "$backup_id"
@@ -4322,7 +4416,16 @@ export_backup() {
   [ ! -L "$lock_file" ] || { echo "Unsafe export lock symlink: $backup_id" >&2; exit 13; }
   exec 7>"$lock_file"
   flock -n 7 || { log "Export $backup_id failed: already running"; echo "Export already running: $backup_id" >&2; exit 5; }
-  rm -f "$tmp"
+  # Only the exact PID-suffixed regular work files of THIS export may be
+  # reclaimed on an explicit retry. Never touch its final archive/sidecars.
+  verify_backup_target "$root" true
+  for leftover in "$archive".tmp.* "$archive".sha256.tmp.* "$archive".json.tmp.*; do
+    is_export_work_file "$archive" "$leftover" || continue
+    rm -f -- "$leftover"
+  done
+  for leftover in "$tmp" "$archive.sha256.tmp.$$" "$archive.json.tmp.$$"; do
+    [ ! -e "$leftover" ] && [ ! -L "$leftover" ] || { echo "Unsicherer temporaerer Exportpfad. Export nicht gestartet." >&2; return 13; }
+  done
   log "Starting export $backup_id"
   task_state_write "$task" running archiving "$log_file" "$$" ""
   checksum_tmp="$archive.sha256.tmp.$$"
@@ -4365,7 +4468,7 @@ export_backup() {
 
 export_info() {
   local backup_id="$1"
-  local root target archive lock_file tmp_count status message size mtime descriptor_manifest_hash current_manifest_hash
+  local root target archive lock_file leftover unfinished=false status message size mtime descriptor_manifest_hash current_manifest_hash
   local expected_checksum actual_checksum descriptor_checksum descriptor_archive
   require_backup_id "$backup_id"
   root="$(backup_root)"
@@ -4373,18 +4476,24 @@ export_info() {
   target="$(safe_backup_target "$root" "$backup_id")"
   archive="$root/$backup_id.tar.gz"
   lock_file="$LOCK_DIR/export-$backup_id.lock"
-  tmp_count="$(find "$root" -maxdepth 1 -type f -name "$backup_id.tar.gz.tmp.*" 2>/dev/null | wc -l)"
+  for leftover in "$archive".tmp.* "$archive".sha256.tmp.* "$archive".json.tmp.*; do
+    is_export_work_file "$archive" "$leftover" || continue
+    unfinished=true; break
+  done
   status="missing"
   message="Noch kein Exportarchiv vorhanden"
   size=0
   mtime=0
-  if [ "${tmp_count:-0}" -gt 0 ] || export_lock_held "$lock_file"; then
+  if export_lock_held "$lock_file"; then
     status="running"
     if [ -f "$archive" ] && [ ! -L "$archive" ]; then
       message="Export wird neu erstellt. Das bisherige Archiv bleibt bis zum Abschluss erhalten."
     else
       message="Export wird erstellt"
     fi
+  elif [ "$unfinished" = true ]; then
+    status="interrupted"
+    message="Unfertige Exportdatei gefunden. Bitte den Export erneut erstellen."
   elif [ -f "$archive" ] && [ ! -L "$archive" ]; then
     if [ ! -f "$archive.sha256" ] || [ -L "$archive.sha256" ] || [ ! -f "$archive.json" ] || [ -L "$archive.json" ]; then
       status="failed"
@@ -5294,9 +5403,10 @@ acknowledge_failure() {
 backup_preview() {
   local root reference="" preflight excludes
   root="$(backup_root)"
-  verify_backup_target "$root" false
   preflight="$(preflight_backup)"
-  if [ "$(json_get_string backup_mode)" = snapshot ] && [ "$(metadata_mode)" != portable-archive ]; then
+  # Keep the structured target error in the preview. Only a verified target
+  # may be inspected for a reference, including when the mount has just gone.
+  if [ "$(json_get_string backup_mode)" = snapshot ] && [ "$(metadata_mode)" != portable-archive ] && verify_backup_target "$root" false >/dev/null 2>&1; then
     reference="$(latest_complete_backup "$root")"
     [ -z "$reference" ] || reference="$(basename -- "$reference")"
   fi

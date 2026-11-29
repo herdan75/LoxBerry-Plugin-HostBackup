@@ -59,6 +59,7 @@ my $backup_id = $q->param('backup_id') || '';
 my $browse_path = $q->param('path') || '';
 my $task = $q->param('task') || '';
 my $restore_id = $q->param('restore_id') || '';
+my ($restore_destination, $restore_map, $shown_plan, $shown_binding) = ('/', '[]', '', '');
 my $browse_id = $q->param('browse_id') || '';
 
 my $message = '';
@@ -263,6 +264,32 @@ sub valid_csrf_request {
   my $bucket = int(time() / 3600);
   return constant_time_equal($provided, csrf_for_bucket($bucket))
     || constant_time_equal($provided, csrf_for_bucket($bucket - 1));
+}
+
+# Binds only the reviewed form choices, not mutable filesystem contents.
+# The worker still checks the target, mount mappings and manifest under lock.
+sub restore_source_root {
+  my ($status, $raw) = run_shell(backend_cmd('config'));
+  my $config = !$status && eval { decode_json($raw) };
+  return ref($config) eq 'HASH' && ($config->{backup_root} // '') =~ m{\A/} ? $config->{backup_root} : '';
+}
+
+sub restore_binding {
+  my ($source_root, $id, $destination, $map) = @_;
+  return '' unless length($source_root);
+  $map =~ s/\r\n/\n/g; # textarea form submission vs JavaScript serialization
+  return hmac_sha256_hex(json_bytes(['restore-form-v1', csrf_identity(), $source_root, $id, $destination, $map]), csrf_secret());
+}
+
+sub reviewed_restore_plan {
+  my ($id, $destination, $map) = @_;
+  return (1, 'Bitte ein absolutes Restore-Ziel angeben.', '') unless $destination =~ m{\A/};
+  my $root = restore_source_root();
+  return (1, 'Gespeichertes Backup-Verzeichnis nicht verfügbar.', '') unless length $root;
+  my ($status, $out) = run_shell(backend_cmd('restore-plan', $id, $destination, $map));
+  return ($status || 1, $out || 'Restore-Vorschau fehlgeschlagen.', '') if $status || !length($out);
+  return (1, 'Das Backup-Verzeichnis hat sich geändert. Bitte die Vorschau erneut erstellen.', '') unless $root eq restore_source_root();
+  return (0, $out, restore_binding($root, $id, $destination, $map));
 }
 
 sub csrf_field {
@@ -639,9 +666,9 @@ if ($action =~ /\Arepository-(?:status|init|key-export|confirm-key)\z/) {
 
 if ($action eq 'restore-plan') {
   reject_request('400 Bad Request', 'Ungültige Backup-ID.') unless $backup_id =~ /^[A-Za-z0-9._-]+$/;
-  my ($status, $out) = run_shell(backend_cmd('restore-plan', $backup_id, $q->param('destination') || '/', $q->param('volume_map') || '[]'));
+  my ($status, $out, $binding) = reviewed_restore_plan($backup_id, scalar($q->param('destination')) // '/', scalar($q->param('volume_map')) || '[]');
   reject_request($status == 5 ? '409 Conflict' : '400 Bad Request', $out || 'Restore-Vorschau fehlgeschlagen.') if $status != 0;
-  json_response({ ok => JSON::PP::true, text => $out });
+  json_response({ ok => JSON::PP::true, text => $out, preview_binding => $binding });
 }
 
 if ($action eq 'acknowledge-failure') {
@@ -1136,11 +1163,19 @@ if ($q->request_method eq 'POST') {
     my $confirm_restore = $q->param('confirm_restore') ? 1 : 0;
     my $restore_challenge = $q->param('restore_challenge') || '';
     my $confirm_degraded = $q->param('confirm_degraded') ? 'confirm-degraded' : '';
-    my $destination = $q->param('restore_destination') || '/';
+    my $destination = $q->param('restore_destination') // '';
     my $volume_map = $q->param('restore_volume_map') || '[]';
+    ($restore_id, $restore_destination, $restore_map) = ($restore_backup_id, $destination, $volume_map);
 
     if ($restore_backup_id !~ /^[A-Za-z0-9._-]+$/) {
       $error = 'Ungültige Backup-ID.';
+    } elsif ($q->param('restore_preview_only')) {
+      # Ordinary HTML submission without JavaScript: display a plan, never start.
+      my ($status, $text, $binding) = reviewed_restore_plan($restore_backup_id, $destination, $volume_map);
+      if ($status) { $error = escapeHTML($text); }
+      else { ($shown_plan, $shown_binding) = ($text, $binding); }
+    } elsif ($destination !~ m{\A/} || ($q->param('preview_binding') // '') !~ /\A[a-f0-9]{64}\z/ || !constant_time_equal(scalar($q->param('preview_binding')), restore_binding(restore_source_root(), $restore_backup_id, $destination, $volume_map))) {
+      $error = 'Bitte für dieses Backup, Ziel und diese Volume-Zuordnung zuerst eine aktuelle Restore-Vorschau erstellen.';
     } elsif (!$confirm_restore) {
       $error = 'Restore muss ausdrücklich bestätigt werden.';
     } elsif ($restore_challenge ne $restore_backup_id) {
@@ -1246,7 +1281,7 @@ if ($restore_id) {
     $restore_error = escapeHTML($check_json);
   }
 
-  $restore_plan = 'Ziel und gegebenenfalls Volume-Zuordnung prüfen; danach die Restore-Vorschau anfordern. Dabei werden noch keine Dateien verändert.';
+  $restore_plan = $shown_plan;
 }
 
 my $browse_data = undef;
@@ -1381,8 +1416,9 @@ sub render_target_notice {
   # ASCII entities preserve umlauts and other characters without a global codec.
   my $target_message = validation_display_text($target_info->{message}, 'Dateisystem- und Mount-Pr&uuml;fung lieferte keine Detailmeldung.');
   my $target_fs = validation_display_text($target_info->{fs_type}, 'unbekannt', 160);
-  my $target_free = validation_display_text($target_info->{available_mb}, '0', 64);
-  return qq{<section class="inline-notice $target_state"><strong>Dateisystem-Pr&uuml;fung:</strong> $target_message<br><span>Erkannt: <code>$target_fs</code>, frei ca. $target_free MB.</span></section>};
+  my $free_mb = validation_display_text($target_info->{available_mb}, '', 64);
+  my $target_free = $free_mb =~ /\A[0-9]+\z/ ? "frei ca. $free_mb MB" : 'freier Speicher nicht ermittelbar';
+  return qq{<section class="inline-notice $target_state"><strong>Dateisystem-Pr&uuml;fung:</strong> $target_message<br><span>Erkannt: <code>$target_fs</code>, $target_free.</span></section>};
 }
 
 sub classify_target_path {
@@ -1671,6 +1707,8 @@ sub render_backup_rows {
       $export .= qq{<small class="muted">Pfad: <code>$export_path</code></small>} if length $export_path;
     } elsif ($export_status eq 'running') {
       $export = qq{<span class="export-state running">Export läuft</span>};
+    } elsif ($export_status eq 'interrupted') {
+      $export = qq{<span class="export-state failed">Export unterbrochen</span><small class="muted">Unfertige Exportdatei gefunden. Bitte den Export erneut erstellen. Das Backup selbst bleibt erhalten.</small>};
     } elsif ($export_status eq 'failed') {
       $export = qq{<span class="export-state failed">fehlgeschlagen</span>};
       $export .= qq{<small class="muted">$export_message</small>} if length $export_message;
@@ -1697,7 +1735,9 @@ sub render_backup_rows {
       } else {
         $validation_label = '<small class="backup-health muted">Pr&uuml;fung nicht vorhanden</small>';
       }
-    } elsif (($backup->{status} || '') =~ /^(stopped|failed|running|unbekannt)$/) {
+    } elsif ($backup_status eq 'running') {
+      $validation_label = '<small class="backup-health muted" data-live-backup-note>Im Backup als laufend vermerkt. Aktivit&auml;t noch nicht best&auml;tigt.</small>';
+    } elsif (($backup->{status} || '') =~ /^(stopped|failed|unbekannt)$/) {
       $validation_label = '<small class="backup-health warning">Unvollst&auml;ndig: bei Bedarf l&ouml;schen</small>';
     }
     $validation_label .= render_validation_details($validation, $raw_id);
@@ -1715,7 +1755,7 @@ sub render_backup_rows {
       );
       if ($is_repository) {
         $export_action = '';
-      } elsif ($export_status eq 'available') {
+      } elsif ($export_status eq 'available' || ($export_status eq 'interrupted' && $backup->{previous_export_present})) {
         $export_action = qq{
 <form data-ajax="false" method="get" class="inline-form">
 <input data-role="none" type="hidden" name="action" value="download-export">
@@ -1741,13 +1781,14 @@ $active_task_hidden
       } elsif ($export_status eq 'running') {
         $export_action = qq{<span class="pending-action">Export läuft</span>$info_download};
       } else {
+        my $export_label = $export_status eq 'interrupted' ? 'Export erneut erstellen' : 'Export erstellen';
         $export_action = qq{
 <form data-ajax="false" method="post" class="inline-form loading-form">
 $csrf
 <input data-role="none" type="hidden" name="action" value="start-export">
 <input data-role="none" type="hidden" name="backup_id" value="$id">
 $active_task_hidden
-<button data-role="none" type="submit">Export erstellen</button>$info_download
+<button data-role="none" type="submit">$export_label</button>$info_download
 </form>
 };
       }
@@ -1800,8 +1841,16 @@ $export_action
 };
     }
 
+    my $live_attr = $backup_status eq 'running' ? qq{ data-live-backup="$id"} : '';
+    my ($manage_open, $manage_close) = ('', '');
+    if ($backup_status eq 'running') {
+      $status = '<span data-live-backup-state>Status offen</span>';
+      $backup_actions = '<button data-role="none" type="button" data-show-backup-progress hidden>Fortschritt ansehen</button>';
+      $manage_open = '<details data-live-backup-manage hidden><summary>Unvollst&auml;ndigen Stand verwalten</summary><p>Vor dem L&ouml;schen den Vorgang im Live-Status und das Backup-Ziel pr&uuml;fen.</p>';
+      $manage_close = '</details>';
+    }
     $html .= qq{
-<tr>
+<tr$live_attr>
 <td data-label="ID"><code>$id</code></td>
 <td data-label="Status">$status$validation_label</td>
 <td data-label="Host">$host</td>
@@ -1812,6 +1861,7 @@ $export_action
 <td data-label="Aktionen">
 <div class="row-actions">
 $backup_actions
+$manage_open
 <form data-ajax="false" method="post" class="inline-form delete-backup-form">
 $csrf
 <input data-role="none" type="hidden" name="action" value="delete-backup">
@@ -1819,6 +1869,7 @@ $csrf
 $active_task_hidden
 <button data-role="none" class="danger" type="submit"$delete_disabled>$delete_label</button>$info_delete
 </form>
+$manage_close
 </div>
 </td>
 </tr>
@@ -1949,9 +2000,10 @@ if ($action eq 'target-notice') {
 
 if ($action eq 'backup-list') {
   my ($list_status, $list_json) = run_shell(backend_cmd('list'));
-  my $backups = [];
+  my $backups;
   if ($list_status == 0) {
-    $backups = eval { decode_json($list_json) } || [];
+    $backups = eval { decode_json($list_json) };
+    $list_status = 1 unless ref($backups) eq 'ARRAY' && !grep { ref($_) ne 'HASH' } @$backups;
   }
   print header(-type => 'text/html', -charset => 'utf-8', -status => ($list_status == 0 ? '200 OK' : '500 Internal Server Error'));
   print $list_status == 0 ? render_backup_rows($backups) : '<tr><td colspan="8" class="empty">Backup-Liste konnte nicht geladen werden.</td></tr>';
@@ -2023,6 +2075,12 @@ $preflight_accept_control
 </form>
 </div>
 </header>
+<nav class="section-shortcuts" aria-label="Bereiche in Host Backup">
+<a data-ajax="false" href="#operational-overview">Übersicht</a>
+<a data-ajax="false" href="#task-monitor">Live-Status</a>
+<a data-ajax="false" href="#backups">Backups</a>
+<a data-ajax="false" href="#backup-settings">Einstellungen</a>
+</nav>
 <section class="notice" id="action-feedback" role="status" aria-live="polite" hidden></section>
 HTML
 
@@ -2134,6 +2192,11 @@ $csrf_html
 </section>
 <section id="integrity-result" class="notice integrity-result" role="status" aria-live="polite" hidden>
 <strong id="integrity-result-title"></strong><p id="integrity-result-text"></p>
+<form data-ajax="false" method="get" class="operation-form" id="integrity-report-form" hidden>
+<input data-role="none" type="hidden" name="action" value="verification-report"><input data-role="none" type="hidden" name="backup_id" value="">
+<button data-role="none" type="submit" aria-describedby="integrity-report-help">Prüfbericht anzeigen</button>
+<p class="muted" id="integrity-report-help">Öffnet den zuletzt gespeicherten Prüfbericht am eingestellten Backup-Ziel, ohne eine neue Prüfung zu starten. Bitte das Prüfdatum beachten.</p>
+</form>
 </section>
 <pre class="terminal" id="task-log">Noch keine Live-Ausgabe vorhanden.</pre>
 <div class="task-actions"><button data-role="none" type="button" id="log-follow">Zum Ende des Logs</button><a data-ajax="false" class="button-link" id="download-task-log" hidden>Vollständiges Log herunterladen</a></div>
@@ -2142,7 +2205,7 @@ $csrf_html
 </div>
 </section>
 
-<section class="panel settings-panel">
+<section class="panel settings-panel" id="backup-settings">
 
 <h2>Einstellungen</h2>
 
@@ -2525,6 +2588,10 @@ $info_config_import
 <section class="panel backups-panel" id="backups">
 
 <h2>Backups $info_table</h2>
+<div class="panel-content" id="backup-list-tools">
+<span role="status" aria-live="polite" id="backup-list-message"></span>
+<button data-role="none" type="button" id="backup-list-retry" hidden>Liste aktualisieren</button>
+</div>
 
 <fieldset class="backup-content">
 <legend>Verwaltung Backups</legend>
@@ -2648,6 +2715,8 @@ print qq{</section>};
 
 if ($restore_id) {
   my $safe_restore_id = escapeHTML($restore_id);
+  my $safe_destination = escapeHTML($restore_destination);
+  my $safe_map = escapeHTML($restore_map);
   my $close_restore_url = base_url_with_active_task() . '#backups';
   my $degraded_confirmation = '';
   my $offline_notice = '';
@@ -2715,9 +2784,9 @@ if ($restore_id) {
     }
   }
 
-  if ($restore_plan) {
-    print qq{<details class="restore-plan-details" open><summary>Restore-Vorschau</summary><pre>$restore_plan</pre></details>};
-  }
+  my $safe_plan = escapeHTML($restore_plan);
+  my $plan_state = length($safe_plan) ? ' open' : ' hidden';
+  my $plan_text_state = length($safe_plan) ? '' : ' hidden';
 
   print qq{
 <section class="inline-notice warning">Achtung: Ein Restore kann das aktuelle System &uuml;berschreiben und sollte nur mit einem gepr&uuml;ften Backup durchgef&uuml;hrt werden.</section>
@@ -2725,20 +2794,23 @@ if ($restore_id) {
 $csrf_html
 <input data-role="none" type="hidden" name="action" value="restore-backup">
 <input data-role="none" type="hidden" name="backup_id" value="$safe_restore_id">
+<input data-role="none" type="hidden" name="preview_binding" value="$shown_binding">
 $offline_notice
 $degraded_confirmation
-<label><span>Restore-Ziel (bestehendes Verzeichnis) $action_help{'restore-destination'}</span><input data-role="none" type="text" name="restore_destination" value="/" required></label>
+<label><span>Restore-Ziel (bestehendes Verzeichnis) $action_help{'restore-destination'}</span><input data-role="none" type="text" name="restore_destination" value="$safe_destination" required></label>
 <p class="muted">Mit / wird das aktuelle System wiederhergestellt. Für einen vorbereiteten Offline-Datenträger dessen Einhängepfad eintragen. Separate Daten-Volumes werden nur mit ausdrücklicher Zuordnung wiederhergestellt.</p>
-<details><summary>Volume-Zuordnung für zusätzliche Datenträger $action_help{'restore-volumes'}</summary><label><span>Zuordnung als JSON-Liste; leer lassen mit []</span><textarea data-role="none" name="restore_volume_map" rows="3">[]</textarea></label><p class="muted">Beispiel: [&#123;&quot;source&quot;:&quot;/media/usb/Daten&quot;,&quot;destination&quot;:&quot;/mnt/recovery-root/media/usb/Daten&quot;&#125;]. Beide Ziele müssen bereits eingehängt beziehungsweise angelegt sein.</p></details>
+<details><summary>Volume-Zuordnung für zusätzliche Datenträger $action_help{'restore-volumes'}</summary><label><span>Zuordnung als JSON-Liste; leer lassen mit []</span><textarea data-role="none" name="restore_volume_map" rows="3">$safe_map</textarea></label><p class="muted">Beispiel: [&#123;&quot;source&quot;:&quot;/media/usb/Daten&quot;,&quot;destination&quot;:&quot;/mnt/recovery-root/media/usb/Daten&quot;&#125;]. Beide Ziele müssen bereits eingehängt beziehungsweise angelegt sein.</p></details>
 <span class="action-with-help"><button data-role="none" type="button" data-restore-preview>Restore-Vorschau erstellen</button>$action_help{'restore-preview'}</span>
-<details id="restore-plan-details" class="restore-plan-details" hidden><summary>Restore-Vorschau</summary><pre id="restore-plan-output" class="terminal" hidden></pre></details>
+<noscript><button type="submit" name="restore_preview_only" value="1" formnovalidate>Vorschau ohne JavaScript erstellen</button></noscript>
+<p id="restore-plan-notice" class="muted" role="status">Vor dem Start die Vorschau für das ausgewählte Ziel prüfen.</p>
+<details id="restore-plan-details" class="restore-plan-details"$plan_state><summary>Restore-Vorschau</summary><pre id="restore-plan-output" class="terminal"$plan_text_state>$safe_plan</pre></details>
 <label>
 <span>Backup-ID zur Sicherheitsbestätigung eingeben</span>
 <input data-role="none" type="text" name="restore_challenge" value="" autocomplete="off" required pattern="[A-Za-z0-9._-]+" placeholder="$safe_restore_id">
 </label>
 <label class="checkline root-confirm">
 <input data-role="none" type="checkbox" name="confirm_restore" value="1" required>
-<span>Ich bestätige, dass dieses Backup auf das System zurückgeschrieben werden soll.</span>
+<span>Ich bestätige die Wiederherstellung dieses Backups am Ziel der geprüften Vorschau.</span>
 </label>
 <span class="action-with-help"><button data-role="none" class="danger" type="submit"$restore_submit_disabled>Restore starten</button>$action_help{'restore-start'}</span>
 </form>

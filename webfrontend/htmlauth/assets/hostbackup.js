@@ -115,6 +115,10 @@
     var progress = changed ? candidate : previous || null;
     return { progress: progress, changed: changed, fresh: !!progress && now >= progress.updated_at && now - progress.updated_at <= 30 };
   }
+  function validReportBackupId(value) {
+    return typeof value === 'string' && value.length <= 255 && value.indexOf('..') < 0 &&
+      /^[A-Za-z0-9_-][A-Za-z0-9._-]*(?![\s\S])/.test(value);
+  }
   function integrityOutcome(state, phase) {
     if (state === 'finished') {
       if (phase === 'baseline_created') return { tone: 'info', title: 'Prüfsummen erfolgreich erstellt – Vergleichsbasis gespeichert', text: 'Die Dateien wurden gelesen und ihre Prüfsummen gespeichert. Es gab noch keinen früheren Vergleichsstand. Eine erneute Prüfung vergleicht die Dateien mit dieser Basis; ein Restore-Test wurde nicht durchgeführt.' };
@@ -194,7 +198,7 @@
     var allSourcesNotice = 'Alle eingebundenen Quellen: Auch Netzfreigaben werden mitgesichert. Fuer einen begrenzten Umfang lokale Laufwerke waehlen und Netzfreigaben einzeln aktivieren.';
     return (notices || []).filter(function (notice) { return notice !== legacyNotice && notice !== allSourcesNotice; }).concat(errors || []);
   }
-  var core = { normalizeLogForDisplay: normalizeLogForDisplay, controlState: controlState, validStopTargetName: validStopTargetName, validStopTargetValue: validStopTargetValue, stopTargetSelection: stopTargetSelection, validateSettings: validateSettings, updateDirty: updateDirty, logViewport: logViewport, phaseLabel: phaseLabel, integrityProgress: integrityProgress, integrityProgressUpdate: integrityProgressUpdate, integrityOutcome: integrityOutcome, containerIssueMessages: containerIssueMessages, metadataLabel: metadataLabel, backupModeLabel: backupModeLabel, advancedMetadata: advancedMetadata, sourceSelection: sourceSelection, sourceIncluded: sourceIncluded, sourceDisplayGroup: sourceDisplayGroup, sourceNotices: sourceNotices };
+  var core = { normalizeLogForDisplay: normalizeLogForDisplay, controlState: controlState, validStopTargetName: validStopTargetName, validStopTargetValue: validStopTargetValue, stopTargetSelection: stopTargetSelection, validateSettings: validateSettings, updateDirty: updateDirty, logViewport: logViewport, phaseLabel: phaseLabel, integrityProgress: integrityProgress, integrityProgressUpdate: integrityProgressUpdate, integrityOutcome: integrityOutcome, validReportBackupId: validReportBackupId, containerIssueMessages: containerIssueMessages, metadataLabel: metadataLabel, backupModeLabel: backupModeLabel, advancedMetadata: advancedMetadata, sourceSelection: sourceSelection, sourceIncluded: sourceIncluded, sourceDisplayGroup: sourceDisplayGroup, sourceNotices: sourceNotices };
   if (typeof module !== 'undefined' && module.exports) module.exports = core;
   if (!root.document) return;
   var document = root.document;
@@ -207,6 +211,7 @@
   var overviewEpoch = 0, overviewRefreshPending = false;
   var csrfRefresh = null, busyForms = new WeakSet(), busyCount = 0, pendingImport = false, intentionalNavigation = false;
   var reportDownloadUrl = null;
+  var liveReportRequest = null;
   var viewOpeners = Object.create(null), reportSequence = 0, backupListSequence = 0;
   var sourceVolumes = [], sourceLoading = false;
   var stopTargetsLoading = false;
@@ -257,6 +262,10 @@
     byId('settings-change-title').textContent = 'Ungespeicherte Änderungen' + (Object.keys(changed).length ? ' (' + Object.keys(changed).length + ')' : '');
   }
   function onSettingChange(event) {
+    if (/^(restore_destination|restore_volume_map)$/.test(event.target.name) && event.target.closest('.restore-start-form')) {
+      resetRestorePreview(event.target.form);
+      return;
+    }
     if (event.target.hasAttribute('data-source-policy') || event.target.hasAttribute('data-source-path')) {
       var input = byId('source-selection-json');
       try {
@@ -358,7 +367,7 @@
     if (!content) return;
     var hadFocus = content.contains(document.activeElement), toggle = viewToggle(id);
     content.hidden = !visible;
-    if (id === 'task-monitor' && !visible) stopIntegrityPulse();
+    if (id === 'task-monitor' && !visible) { stopIntegrityPulse(); cancelLiveReportRequest(); }
     if (toggle) {
       toggle.setAttribute('aria-expanded', visible ? 'true' : 'false');
       if (id === 'task-monitor') toggle.textContent = visible ? 'Live-Status ausblenden' : 'Live-Status anzeigen';
@@ -533,12 +542,38 @@
       }
     });
   }
+  var backupTaskStates = null, backupListReadAt = null, backupListTargetWrites = 0, backupListTargetEpoch = 0;
+  function invalidateBackupListTarget() {
+    ++backupListTargetWrites; ++backupListTargetEpoch; ++backupListSequence;
+    var restoreForm = app.querySelector('.restore-start-form'); if (restoreForm) resetRestorePreview(restoreForm);
+    backupListReadAt = null; byId('backup-list-body').replaceChildren();
+    byId('backup-list-message').textContent = 'Die Einstellungen werden gespeichert. Die Liste wird anschliessend vom gespeicherten Ziel geladen.';
+    byId('backup-list-retry').setAttribute('aria-busy', 'true');
+  }
+  function refreshRunningRows() {
+    all('tr[data-live-backup]').forEach(function (row) {
+      var id = row.dataset.liveBackup, task = 'backup-' + id + '.log';
+      var state = validReportBackupId(id) && backupTaskStates ? backupTaskStates.get(task) : '';
+      var running = state === 'running', waiting = state === 'starting' || state === 'queued';
+      var terminal = /^(finished|failed|cleanup_failed|stopped|interrupted|error)$/.test(state || '');
+      row.querySelector('[data-live-backup-state]').textContent = running ? 'Backup läuft' : waiting ? 'Backup wird vorbereitet' : terminal ? 'Vorgang beendet' : 'Status offen';
+      row.querySelector('[data-live-backup-note]').textContent = running || waiting ? 'Der aktuelle Vorgang ist im Live-Status sichtbar.' : terminal ? 'Der Lauf ist beendet; das Backup ist nicht als vollständig bestätigt.' : 'Im Backup als laufend vermerkt. Ein aktiver Vorgang ist nicht bestätigt.';
+      row.querySelector('[data-show-backup-progress]').hidden = !running && !waiting;
+      // An old manifest can outlive the bounded task history. Keep manual cleanup
+      // available behind a disclosure, only after a successful backend overview.
+      var manage = row.querySelector('[data-live-backup-manage]');
+      manage.hidden = !backupTaskStates || running || waiting || !validReportBackupId(id);
+      if (manage.hidden) manage.open = false;
+    });
+  }
   async function fragment(action, target) {
     if (!target) return;
+    if (action === 'backup-list' && backupListTargetWrites) return;
     if (action === 'stop-targets') return loadStopTargets();
     if (action === 'target-notice') { target.setAttribute('role', 'status'); target.setAttribute('aria-live', 'polite'); target.setAttribute('aria-atomic', 'true'); target.setAttribute('aria-busy', 'true'); }
     var controller = new AbortController(), timer = root.setTimeout(function () { controller.abort(); }, 20000);
     var listSequence = action === 'backup-list' ? ++backupListSequence : 0;
+    if (listSequence) { byId('backup-list-retry').hidden = false; byId('backup-list-retry').setAttribute('aria-busy', 'true'); }
     try {
       var response = await root.fetch(url(action, currentTask ? { active_task: currentTask } : {}), { cache: 'no-store', credentials: 'same-origin', signal: controller.signal });
       if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -557,6 +592,10 @@
           draft: all('.restore-test-form [name]', row).filter(function (input) { return !/^(hidden|submit)$/.test(input.type); }).map(function (input) { return [input.name, input.value]; }) };
       });
       target.innerHTML = markup; enhanceTables(target); syncActiveTaskLinks(target);
+      if (listSequence) {
+        backupListReadAt = new Date(); byId('backup-list-message').textContent = ''; byId('backup-list-retry').textContent = 'Liste aktualisieren';
+        refreshRunningRows();
+      }
       if (action === 'backup-list') all('tr', target).forEach(function (row) {
         var identity = row.querySelector('[name="backup_id"]') || row.querySelector('[data-backup-id]');
         var state = identity && rowStates[identity.value || identity.dataset.backupId]; if (!state) return;
@@ -572,13 +611,19 @@
       });
     } catch (error) {
       // Never replace existing settings or a usable old fragment after a refresh error.
-      if (action === 'backup-list' && !target.querySelector('form')) target.innerHTML = '<tr><td colspan="8">Backup-Liste konnte nicht geladen werden. Bitte später erneut versuchen.</td></tr>';
+      if (action === 'backup-list' && listSequence === backupListSequence) {
+        if (!backupListReadAt) target.replaceChildren();
+        byId('backup-list-message').textContent = backupListReadAt ?
+          'Liste konnte nicht aktualisiert werden. Angezeigt wird der zuletzt geladene Stand vom ' + backupListReadAt.toLocaleString('de-CH') + '.' :
+          'Backup-Liste konnte nicht geladen werden. Ob Backups vorhanden sind, ist unbekannt.';
+        byId('backup-list-retry').textContent = 'Liste erneut laden';
+      }
       else if (action === 'target-notice') {
         var notice = el('section', 'Dateisystemprüfung momentan nicht verfügbar. Gespeicherte Einstellungen bleiben erhalten.', 'inline-notice warning');
         var retry = el('button', 'Erneut prüfen', 'target-notice-retry'); retry.type = 'button'; retry.dataset.role = 'none'; retry.dataset.targetNoticeRetry = '1';
         notice.append(retry); target.replaceChildren(notice);
       }
-    } finally { root.clearTimeout(timer); if (action === 'target-notice') target.setAttribute('aria-busy', 'false'); }
+    } finally { root.clearTimeout(timer); if (listSequence && listSequence === backupListSequence) byId('backup-list-retry').setAttribute('aria-busy', 'false'); if (action === 'target-notice') target.setAttribute('aria-busy', 'false'); }
   }
   function stopTargetsStatus(message, failed, loading) {
     var status = byId('stop-targets-status');
@@ -740,6 +785,8 @@
       if (data.files) reportRows(target, ['Laufzeitdatei', 'Bereich', 'Grösse'], data.files.map(function (item) { return [item.name, item.directory, byteLabel(item.size_bytes)]; }));
     } else if (action === 'verification-report' || action === 'inspect-backup' || action === 'record-restore-test') {
       target.append(el('h3', action === 'record-restore-test' ? 'Persönlicher Restore-Test' : action === 'verification-report' ? 'Integritätsbericht' : 'Strukturprüfung'));
+      if (action === 'verification-report') target.append(el('p', 'Backup: ' + (data.backup_id || 'unbekannt')),
+        el('p', 'Zuletzt gespeicherter Bericht am eingestellten Backup-Ziel. Bitte das Prüfdatum beachten: Er kann aus einem früheren oder späteren Prüflauf stammen.', 'muted'));
       var statusLabels = { not_checked: 'Noch kein Bericht der Dateiinhaltsprüfung vorhanden. Dieser Bericht ist von den Hinweisen der Backup-Abschlussprüfung getrennt.', stale: 'Der gespeicherte Bericht lässt sich dem aktuellen Backup-Stand nicht sicher zuordnen. Er bestätigt daher nicht dessen aktuellen Inhalt.', structure_verified: 'Die Repository-Struktur wurde geprüft, jedoch nicht der vollständige Inhalt.', baseline_created: 'Eine Prüfsummen-Basis wurde neu erstellt. Erst spätere Prüfungen vergleichen die Dateien mit diesem Stand. Dies bestätigt nicht rückwirkend die ursprüngliche Sicherung.', baseline_exists: 'Eine Prüfsummen-Basis ist vorhanden. Es wurde kein neuer Inhaltsvergleich durchgeführt.', verified: data.verification_scope === 'entire-shared-repository-data' ? 'Die Datenintegrität des gemeinsamen Repositorys wurde geprüft.' : 'Die Dateien stimmen mit der gespeicherten Prüfsummen-Basis überein.', changed: 'Abweichungen von der gespeicherten Prüfsummen-Basis gefunden. Bitte die Details prüfen.', error: 'Die Prüfung konnte nicht vollständig durchgeführt werden.' };
       if (action !== 'record-restore-test') target.append(el('p', statusLabels[data.status] || ('Status: ' + (data.status || 'siehe Prüfergebnis'))));
       if (data.message) target.append(el('p', String(data.message), data.status === 'error' ? 'notice error' : 'muted'));
@@ -782,7 +829,9 @@
     if (!task) return;
     if (explicit) { userSelectedTask = true; setView('task-monitor', true, true); }
     if (task === currentTask) return;
+    cancelLiveReportRequest();
     currentTask = task; finalTask = ''; followLog = true; byId('task-log').textContent = 'Log wird geladen...';
+    byId('integrity-report-form').hidden = true; byId('integrity-report-form').elements.backup_id.value = ''; delete byId('integrity-report-form').dataset.reportTask;
     stopIntegrityPulse();
     byId('integrity-progress-panel').hidden = true; byId('integrity-result').hidden = true;
     renderContainerIssues([]);
@@ -796,6 +845,8 @@
       var data = await request('task-overview'), target = byId('overview-values'), details = byId('overview-detail-values');
       if (epoch !== overviewEpoch) return; // An acknowledgement supersedes older in-flight polls.
       var active = data.active_task && typeof data.active_task === 'object' ? data.active_task.task : data.active_task;
+      backupTaskStates = Array.isArray(data.tasks) ? new Map(data.tasks.filter(function (item) { return item && typeof item.task === 'string'; }).map(function (item) { return [item.task, item.state]; })) : null;
+      refreshRunningRows();
       var failure = data.last_failure ? data.last_failure.task + ' · ' + taskStateLabel(data.last_failure.state) : '';
       var failureIssues = containerIssueMessages(data.last_failure && data.last_failure.container_issues);
       if (failureIssues.length) failure += ' · ' + failureIssues.map(function (issue) { return issue.short; }).join('; ') + '. Details im Live-Status dieses Vorgangs.';
@@ -829,18 +880,32 @@
       if (active && !userSelectedTask && (!currentTask || currentTask === finalTask)) selectTask(active, false);
       if (currentTask && !tasks.some(function (item) { return item.task === currentTask; })) { var extra = el('option', currentTask); extra.value = currentTask; select.append(extra); }
       select.value = currentTask;
-    } catch (error) { if (!byId('overview-values').querySelector('strong')) byId('overview-values').textContent = 'Übersicht momentan nicht erreichbar. Sie wird erneut geladen.'; }
+    } catch (error) { backupTaskStates = null; refreshRunningRows(); if (!byId('overview-values').querySelector('strong')) byId('overview-values').textContent = 'Übersicht momentan nicht erreichbar. Sie wird erneut geladen.'; }
     finally { overviewInFlight = false; if (overviewRefreshPending) { overviewRefreshPending = false; overview(); } }
   }
   function stopIntegrityPulse() {
     var dot = byId('integrity-activity-dot'); if (dot) dot.classList.remove('is-pulsing');
   }
-  function renderIntegrityStatus(task, state, phase, content, now) {
+  function cancelLiveReportRequest() {
+    if (!liveReportRequest) return;
+    if (liveReportRequest.sequence === reportSequence) {
+      reportSequence += 1;
+      if (byId('action-feedback').dataset.reportSequence === String(liveReportRequest.sequence)) setView('action-feedback', false, false);
+    }
+    liveReportRequest = null;
+  }
+  function renderIntegrityStatus(task, state, phase, content, now, backupId) {
     var panel = byId('integrity-progress-panel'), result = byId('integrity-result'), bar = byId('integrity-progress');
     var dot = byId('integrity-activity-dot');
+    var reportForm = byId('integrity-report-form');
+    var outcome = task.startsWith('verify-') ? integrityOutcome(state, phase) : null;
+    var reportAvailable = !!outcome && validReportBackupId(backupId);
+    reportForm.hidden = !reportAvailable;
+    reportForm.elements.backup_id.value = reportAvailable ? backupId : '';
+    if (reportAvailable) { if (reportForm.dataset.reportTask !== task) reportForm.dataset.reportTask = task; }
+    else delete reportForm.dataset.reportTask;
     bar.removeAttribute('value'); bar.hidden = true;
     if (!task.startsWith('verify-')) { stopIntegrityPulse(); panel.hidden = true; result.hidden = true; return; }
-    var outcome = integrityOutcome(state, phase);
     if (outcome) {
       stopIntegrityPulse();
       panel.hidden = true;
@@ -896,12 +961,13 @@
       byId('task-heartbeat').textContent = (data.phase ? 'Phase: ' + phaseLabel(data.phase) + '. ' : '') + (terminal ? 'Die Eingaben auf dieser Seite bleiben erhalten.' : 'Letzte Log-Aktualisierung vor ' + Math.max(0, Number(data.now || 0) - Number(data.mtime || 0)) + ' Sekunden.');
       renderContainerIssues(data.container_issues);
       var content = ''; try { content = new TextDecoder().decode(Uint8Array.from(root.atob(data.content_b64 || ''), function (char) { return char.charCodeAt(0); })); } catch (ignore) { content = data.content || ''; }
-      renderIntegrityStatus(task, state, data.phase || '', content, Number(data.now || 0));
+      renderIntegrityStatus(task, state, data.phase || '', content, Number(data.now || 0), data.verification_backup_id);
       var log = byId('task-log'), left = log.scrollLeft, top = log.scrollTop, atEnd = followLog && logViewport(log.scrollTop, log.clientHeight, log.scrollHeight);
       var normalized = normalizeLogForDisplay(content) || data.error || 'Noch keine Logausgabe vorhanden.';
       if (log.textContent !== normalized) log.textContent = normalized;
       log.scrollLeft = left; log.scrollTop = atEnd ? log.scrollHeight : top;
-      byId('download-task-log').href = url('download-log', { task: task }); byId('download-task-log').hidden = false;
+      var downloadLog = byId('download-task-log'); downloadLog.hidden = data.log_available === false;
+      if (downloadLog.hidden) downloadLog.removeAttribute('href'); else downloadLog.href = url('download-log', { task: task });
       byId('stop-task-form').hidden = terminal || task.indexOf('backup-') !== 0;
       byId('stop-task-form').querySelector('[name="task"]').value = task;
       if (terminal && finalTask !== task) { finalTask = task; fragment('backup-list', byId('backup-list-body')); overview(); }
@@ -913,11 +979,32 @@
     form.setAttribute('aria-busy', busy ? 'true' : 'false');
     // Keep controls editable: a failed request must not discard a user's newer draft.
   }
+  var restorePreviewSequence = 0;
+  function restoreChoices(form) {
+    return JSON.stringify(['backup_id','restore_destination','restore_volume_map'].map(function (key) { return form.elements[key].value; }));
+  }
+  function resetRestorePreview(form) {
+    restorePreviewSequence += 1; form.elements.preview_binding.value = '';
+    form.elements.confirm_restore.checked = false;
+    if (form.elements.confirm_degraded) form.elements.confirm_degraded.checked = false;
+    form.querySelector('[data-restore-preview]').disabled = false;
+    byId('restore-plan-details').hidden = true; byId('restore-plan-output').textContent = '';
+    byId('restore-plan-notice').textContent = 'Ziel oder Volume-Zuordnung geändert. Bitte die Vorschau erneut erstellen.';
+  }
   async function submitForm(form) {
     if (busyForms.has(form)) return false;
     var action = actionOf(form);
+    var changeListTarget = false, listActionEpoch = form.closest('#backup-list-body') ? backupListTargetEpoch : null;
     // Freeze the displayed notice before CSRF refresh; polling may reveal a new one meanwhile.
     var failureToken = action === 'acknowledge-failure' ? form.elements.failure_token.value : '';
+    var restoreConfirmation;
+    if (action === 'restore-backup') {
+      if (!form.elements.preview_binding.value) {
+        feedback('Bitte zuerst die Restore-Vorschau für dieses Ziel erstellen und prüfen.', 'warning');
+        form.querySelector('[data-restore-preview]').focus(); return false;
+      }
+      restoreConfirmation = restoreChoices(form);
+    }
     if (action === 'backup' && !requireSaved()) return false;
     if (action === 'maintenance-preview' && !requireSaved()) return false;
     if (action === 'save-config') { var error = validateSettings(states(), repositoryForSettings()); if (error) { feedback(error, 'warning'); return false; } }
@@ -925,11 +1012,18 @@
     var confirmations = { 'delete-backup': 'Dieses Backup dauerhaft löschen? Geschützte Backups und die letzte geeignete Sicherung können nicht gelöscht werden.', 'delete-export': 'Nur dieses Exportarchiv löschen? Das eigentliche Backup bleibt erhalten.', 'restore-backup': 'Restore wirklich starten? Die Systemdateien am Ziel werden überschrieben. Ausschlüsse und Volume-Zuordnung vorher in der Vorschau prüfen.', 'stop-backup': 'Backup stoppen? HostBackup versucht anschliessend, die für dieses Backup gestoppten Dienste und Container anhand des Wiederanlauf-Journals wieder zu starten.', 'maintenance-run': 'Genau die angezeigte Löschvorschau ausführen? Diese Dateien werden dauerhaft entfernt.' };
     if (action === 'runtime-cleanup-run') confirmations[action] = 'Die angezeigten alten Log- und Quarantänedateien endgültig löschen? Offene Wiederanlauf-Journale bleiben erhalten.';
     if (action === 'recover-services') confirmations[action] = 'Die im offenen Wiederanlauf-Journal vermerkten Dienste jetzt erneut starten?';
+    if (action === 'restore-backup') confirmations[action] = 'Backup ' + form.elements.backup_id.value + ' auf ' + form.elements.restore_destination.value + ' wiederherstellen? Dateien am Ziel können ersetzt oder gelöscht werden. Es gelten die Volume-Zuordnungen der Vorschau.';
     if (confirmations[action] && !root.confirm(confirmations[action])) return false;
     setBusy(form, true); var submitted, importDraft = action === 'import-config' ? states() : null;
     var outputSequence = ++reportSequence, opener = document.activeElement, revealTask = false;
     try {
       var token = await refreshCSRF();
+      if (listActionEpoch !== null && listActionEpoch !== backupListTargetEpoch) {
+        feedback('Backup-Ziel geändert. Bitte das Backup in der neu geladenen Liste auswählen.', 'warning'); return false;
+      }
+      if (action === 'restore-backup' && (restoreConfirmation !== restoreChoices(form) || !form.elements.preview_binding.value || !form.elements.confirm_restore.checked)) {
+        feedback('Restore nicht gestartet. Bitte Ziel, Vorschau und Bestätigung erneut prüfen.', 'warning'); return false;
+      }
       if ((action === 'backup' || action === 'maintenance-preview') && !requireSaved()) return false;
       if (action === 'save-config') { var validationError = validateSettings(states(), repositoryForSettings()); if (validationError) { feedback(validationError, 'warning'); return false; } }
       // One synchronous snapshot: inputs may change while the token request is in flight.
@@ -943,6 +1037,8 @@
       }
       if (action === 'maintenance-config') { var policy = {}; Array.from(form.elements).forEach(function (item) { if (labels[item.name]) policy[item.name] = item.type === 'checkbox' ? item.checked : item.type === 'number' ? Number(item.value) : item.value; }); body.set('policy_json', JSON.stringify(policy)); }
       var multipart = form.enctype === 'multipart/form-data';
+      changeListTarget = action === 'import-config' || (action === 'save-config' && submitted.backup_root !== initial.backup_root);
+      if (changeListTarget) invalidateBackupListTarget();
       feedback('Aktion wird ausgeführt. Eingaben bleiben bei einem Fehler erhalten.');
       var data = await request(action, {}, { method: 'POST', headers: { 'X-HostBackup-Request': '1', 'X-CSRF-Token': token }, body: multipart ? body : new URLSearchParams(body), timeout: multipart || /maintenance-run|save-config|restore-backup/.test(action) ? 3600000 : 120000 });
       if (data.requires_confirmation) { showPreflight(form, data); return false; }
@@ -986,16 +1082,31 @@
       else if (outputSequence === reportSequence) renderRequestError(error, opener);
       return false;
     }
-    finally { setBusy(form, false); }
+    finally {
+      setBusy(form, false);
+      if (changeListTarget && --backupListTargetWrites === 0 && !intentionalNavigation) fragment('backup-list', byId('backup-list-body'));
+    }
   }
   document.addEventListener('submit', async function (event) {
     var form = event.target; if (!app.contains(form)) return;
     if ((form.method || 'get').toLowerCase() !== 'post') {
       if (!form.classList.contains('operation-form')) return;
       event.preventDefault(); var params = Object.fromEntries(new FormData(form)), sequence = ++reportSequence, opener = document.activeElement;
+      var reportTask = form.id === 'integrity-report-form' ? form.dataset.reportTask : '';
+      if (form.id === 'integrity-report-form' && (!reportTask || reportTask !== currentTask || form.hidden || !validReportBackupId(params.backup_id))) return;
+      if (reportTask) liveReportRequest = {sequence:sequence,task:reportTask};
+      var reportIsCurrent = function () { return sequence === reportSequence && (!reportTask ||
+        (reportTask === currentTask && form.dataset.reportTask === reportTask && form.elements.backup_id.value === params.backup_id && !form.hidden && !byId('task-monitor-content').hidden)); };
       feedback('Prüfergebnis wird geladen...', undefined, sequence);
-      try { var result = await request(params.action, params); if (sequence === reportSequence) { setView('action-feedback', false, false); renderReport(params.action, result, opener); } }
-      catch (error) { if (sequence === reportSequence) feedback(error.message, 'error'); } return;
+      try {
+        var result = await request(params.action, params);
+        if (reportIsCurrent()) {
+          if (reportTask && (!result || result.backup_id !== params.backup_id)) throw new Error('Der Prüfbericht gehört nicht zum ausgewählten Backup. Bitte erneut laden.');
+          setView('action-feedback', false, false); renderReport(params.action, result, opener);
+        }
+      } catch (error) { if (reportIsCurrent()) feedback(error.message, 'error'); }
+      finally { if (liveReportRequest && liveReportRequest.sequence === sequence) liveReportRequest = null; }
+      return;
     }
     event.preventDefault();
     if (/^repository-(?:init|key-export|confirm-key)$/.test(actionOf(form))) { await submitRepositoryForm(form); return; }
@@ -1006,6 +1117,20 @@
   document.addEventListener('input', onSettingChange);
   document.addEventListener('change', onSettingChange);
   document.addEventListener('click', async function (event) {
+    var progressButton = event.target.closest('[data-show-backup-progress]');
+    if (progressButton && !progressButton.hidden) {
+      var runningId = progressButton.closest('tr[data-live-backup]').dataset.liveBackup;
+      if (validReportBackupId(runningId)) selectTask('backup-' + runningId + '.log', true);
+      return;
+    }
+    var shortcut = event.target.closest('.section-shortcuts a');
+    if (shortcut && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.button === 0) {
+      event.preventDefault(); var section = byId(shortcut.hash.slice(1));
+      if (section && section.id === 'task-monitor') setView(section.id, true, true);
+      else focusView(section);
+      return;
+    }
+    if (event.target.closest('#backup-list-retry')) { if (byId('backup-list-retry').getAttribute('aria-busy') !== 'true') await fragment('backup-list', byId('backup-list-body')); return; }
     var close = event.target.closest('[data-close-view]');
     if (close && app.contains(close)) {
       event.preventDefault();
@@ -1050,13 +1175,20 @@
     var preview = event.target.closest('[data-restore-preview]');
     if (preview) {
       var form = preview.closest('form'), plan = byId('restore-plan-details'); preview.disabled = true;
+      var generation = ++restorePreviewSequence, choices = restoreChoices(form);
+      form.elements.preview_binding.value = '';
+      byId('restore-plan-notice').textContent = 'Die Vorschau verändert keine Dateien.';
       plan.hidden = false; plan.open = true; byId('restore-plan-output').hidden = false; byId('restore-plan-output').textContent = 'Restore-Vorschau wird berechnet...';
       try {
         var data = new FormData(form), result = await request('restore-plan', { backup_id: data.get('backup_id'), destination: data.get('restore_destination'), volume_map: data.get('restore_volume_map') }, { timeout: 3600000 });
         // Do not reopen a preview the user collapsed while waiting.
+        if (generation !== restorePreviewSequence || choices !== restoreChoices(form)) return;
+        if (!result || !result.text || !/^[a-f0-9]{64}$/.test(result.preview_binding || '')) throw new Error('Keine gültige Restore-Vorschau erhalten. Bitte erneut prüfen.');
+        form.elements.preview_binding.value = result.preview_binding;
+        byId('restore-plan-notice').textContent = 'Vorschau für Backup ' + data.get('backup_id') + ' auf Ziel ' + data.get('restore_destination') + '.';
         byId('restore-plan-output').textContent = result.text;
-      } catch (error) { byId('restore-plan-output').textContent = error.message; feedback(error.message, 'error'); }
-      finally { preview.disabled = false; }
+      } catch (error) { if (generation === restorePreviewSequence) { byId('restore-plan-output').textContent = error.message; feedback(error.message, 'error'); } }
+      finally { if (generation === restorePreviewSequence) preview.disabled = false; }
     }
   });
   function setBackupRoot(path) { var input = byId('backup-root-input'); if (input && path) { input.value = path; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); input.focus(); } }

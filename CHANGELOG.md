@@ -15,6 +15,22 @@ validiert werden.
 
 ## [Unreleased]
 
+- Monatsplanung: Auch bei mehreren gewählten Tagen (z. B. 29. und 31.) den
+  vorgesehenen Ersatztermin am Monatsende ausführen.
+- Web-Restore: Vorschau an Backup, Ziel und Volume-Zuordnung binden.
+  Geänderte Eingaben erfordern vor dem Start eine neue Vorschau; ohne
+  JavaScript ist der Vorschau-Schritt ebenfalls verfügbar.
+- Live-Status: Startphase ohne Prozess-ID nicht vorschnell als Fehler werten;
+  einen beendeten Import nach Logbereinigung nicht erneut als laufend anzeigen.
+- Einen unterbrochenen Export von einem laufenden Export unterscheiden und die
+  Wiederholung anbieten. Fehler bei der Platzabfrage auf USB/NAS als solche
+  ausgeben; unbekannt ist weder null freier Speicher noch eine Startfreigabe.
+- Sprungnavigation im Seitenkopf, direkter Live-Status für aktive Backups und
+  erneut ladbare Backup-Liste. Ein Lesefehler ist keine leere Sicherungsliste.
+- Nach einer Integritätsprüfung den zuletzt gespeicherten Prüfbericht direkt im
+  Live-Status öffnen können. Backup-Zuordnung und Antwort-ID prüfen, veraltete
+  Antworten nach Aufgabenwechsel oder Schliessen verwerfen. Keine neue Prüfung
+  starten; Prüfbasis und vorhandene Löschschutzregeln bleiben unverändert.
 - Bei unbekanntem Prüfumfang den unruhigen Laufbalken durch einen kleinen Punkt
   ersetzen. Er hellt nur bei einer neuen, aktuellen Rückmeldung einmal sanft auf;
   wiederholte oder veraltete Meldungen erzeugen keinen Puls. Bei bekanntem Umfang

@@ -83,3 +83,60 @@ Verbindungsfehler, Schliessen/Wiederöffnen, Aufgabenwechsel und reduzierte Bewe
 Der separate GitHub-Lauf des neuen Commits ist der massgebliche Nachweis für
 dessen vollständige Linux-Regressionsprüfung; der ältere Lauf gilt nur für den
 Ausgangsstand. Keine Veröffentlichung oder Änderung der Updatekanäle.
+
+## Direkter Prüfbericht im Live-Status (lokale Ergänzung auf `3a35f6d`)
+
+Nach Abschluss zeigt die Ergebnisanzeige einen lesenden GET-Button zum letzten
+gespeicherten Bericht. Die Backend-Statusantwort ordnet vorhandene reguläre
+Prüflogs anhand des festgelegten Aufgaben-ID-Formats einem validierten Backup
+zu; es werden weder Datenquellen durchsucht noch neue Prüfbasisdateien erzeugt.
+Die Oberfläche zerlegt keine Lognamen, prüft die Antwort-ID und verwirft
+verspätete Antworten nach Aufgabenwechsel oder Schliessen. Wiederholtes Polling
+erhält den Tastaturfokus auf dem Button. Der Bericht bleibt schliessbar.
+
+Die Zuordnung ist keine historische Ziel-/Prüflaufbindung: Der vorhandene
+Berichtsendpunkt liest den letzten Bericht am gespeicherten Backup-Ziel.
+Backup-ID, Prüfdatum und dieser Hinweis bleiben deshalb sichtbar. Fehlender,
+unlesbarer oder veralteter Bericht wird nicht als aktueller Erfolg ausgegeben.
+
+Löschpfade bleiben unverändert: Ansicht schliessen löscht keine Daten. Beim
+regulären Löschen des Backups werden seine Vergleichsbasis, der Bericht und
+persönliche Restore-Testeinträge mitbereinigt. Separates Zurücksetzen der Basis
+wird nicht angeboten; Fehlerhinweis- oder Logbereinigung entfernt sie nicht.
+
+Lokale Nachweise für diese Ergänzung:
+
+- Kombinierte Python-Regressionsauswahl: 150 Fälle ausgeführt, 145 bestanden,
+  5 übersprungen; keine Fehler. Abgedeckt sind Meldungscodierung, Web-Sicherheit,
+  Prüfanzeige/-berichte, Aufbewahrung, Aufgaben-Zuordnung, Containerdiagnose und
+  Zurücksetzen der Fehleranzeige. Übersprungene Fälle sind kein Testnachweis.
+- Vollständige Browser-Regressionssuite: 73 Szenarien bestanden, einschliesslich
+  der neuen Desktop-/Mobilfälle zu Berichtszugriff, Antwortzuordnung, verzögerten
+  Antworten, Schliessen, Tastaturfokus und unveränderten Eingaben. Tatsächliches
+  CGI mit simuliertem Backend; kein Zugriff auf ein produktives Backup.
+- Node-Webverhalten, JavaScript-Syntax, Bash-Syntax und `git diff --check`
+  bestanden. Keine Version oder Updatekanäle geändert.
+- Dies waren lokale Vorprüfungen vor dem gemeinsamen develop-Commit. Sie sind
+  weder ein Hardware-Restore-Nachweis noch der GitHub-Nachweis für den Commit.
+
+## Gemeinsame Regression: Kalender, Restore, Vorgangsstatus, Export und Bedienung
+
+Der Workflow auf `develop` prüft den gemeinsamen Stand einschliesslich
+Prüfbericht-Button, Aktivitätspunkt, Prozentanzeige und bestehendem Backup-Live-Log.
+Massgebend ist der Lauf **für den jeweiligen Commit** (Build plugin ZIP), nicht
+der eines älteren Pakets. Ein erfolgreiches Testartefakt ist kein Release.
+
+| Fall aus dem Betrieb | Regressionsnachweis im Repository | Grenze |
+| --- | --- | --- |
+| Klaus: USB separat eingehängt, NAS nicht als Quelle, Metadatenprofil und Installation | `test_source_selection.py`, `test_install_hooks.py`, `run-cifs.sh` | Kein USB-Passthrough auf seiner VM und kein VMware-zu-Pi-Systemrestore |
+| Frank / Sebastian / MiLox: Synology meldet per SMB keine Inodes | `test_preflight_cifs.py` und `run-cifs.sh` mit echtem Linux-CIFS-Mount; bekannte Erschöpfung separat simuliert | Samba-Testfreigabe, nicht das konkrete DSM oder NFS 4.1 |
+| MiLox: systemd-nspawn, interne Mount-Roots, Docker nur auf dem Host | `test_source_selection.py`, `test_live_source_integration.py`, `test_docker_preflight.py` | Kernel-/Mount-Fixtures, kein Zugriff auf den produktiven Host-Docker |
+| Sebastian: Timeout der Diensteliste, Squeezelite-Instanzen und systemd-Aliase | `test_stop_targets_web.py`, `test_systemd_stop_safety.py`, Desktop-/Mobil-Browserfälle | Keine produktive Squeezelite-Installation |
+| Andreas: alte Docker-IDs, Wiederanlauf, LoxPanel/AudioServer-Watchdogs und veränderliche Dateien | `test_docker_recovery.py`, `test_watchdog_compatibility.py`, `test_watchdog_coordination.py`, `test_rsync_vanished_integration.py` | Kontrollierte Dienste und Linux-Locks; ein erforderlicher Stopp in der AudioServer-Oberfläche bleibt erforderlich |
+
+Neue Schwerpunkte: Monatsend-Kombinationen inklusive Schaltjahr; Zielwechsel
+während und nach einer Restore-Vorschau (auch ohne JavaScript); Aufgabenstart ohne
+registrierte PID sowie aufgeräumte Importlogs; unterbrochener Export mit oder ohne
+vorhandenes Archiv; unbekannter Zielspeicher im Unterschied zu 0 MB; sichere
+Navigation, Listenfehler und Schutz laufender Sicherungen. Alle Browserfälle
+arbeiten ohne produktive Schreibvorgänge mit gerendertem CGI und Test-Backend.

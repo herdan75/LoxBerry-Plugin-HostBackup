@@ -1861,6 +1861,10 @@ a.button-link:hover {
   #hostbackup-app #integrity-activity-dot.is-pulsing { animation: none; }
 }
 #hostbackup-app #integrity-progress { display: block; width: 100%; height: 8px; margin-top: 10px; accent-color: #167393; }
+#hostbackup-app #integrity-report-form { margin: 10px 0 0; }
+#hostbackup-app .section-shortcuts { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 4px 10px; }
+#hostbackup-app .section-shortcuts a { padding: 5px 0; }
+#hostbackup-app #backup-list-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 #hostbackup-app pre.terminal {
   background: #111820;

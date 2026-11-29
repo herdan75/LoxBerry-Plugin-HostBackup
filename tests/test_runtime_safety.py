@@ -5,6 +5,8 @@ is run and no test copy can target the host root filesystem.
 """
 
 import json
+import calendar
+import itertools
 import os
 from pathlib import Path
 import re
@@ -144,6 +146,10 @@ df() {
     echo 'Inodes IFree'
     printf '%s %s\n' "${TOTAL_INODES:-999999}" "${FREE_INODES:-999998}"
     return "${INODE_DF_STATUS:-0}"
+  elif [ "$1" = --output=avail ]; then
+    [ "$LC_ALL" = C ] && [ "$2" = -BM ] && [ "$3" = -- ] || return 99
+    printf 'Avail\n%sM\n' "${FREE_MB:-4000}"
+    return "${SPACE_DF_STATUS:-0}"
   else
     echo 'Filesystem Total Used Available Percent Mount'
     printf 'mock 999999 1 %s 1 /fixture\n' "${FREE_MB:-4000}"
@@ -242,7 +248,7 @@ printf '#!/bin/sh\nexit 99\n' > "$LBP_BINDIR/restic"
 chmod +x "$LBP_BINDIR/restic"
 '''
 
-PREFLIGHT_FUNCTIONS = ("backup_inode_status", "baseline_space_requirement_mb", "docker_preflight_status", "preflight_backup")
+PREFLIGHT_FUNCTIONS = ("backup_available_mb", "backup_inode_status", "baseline_space_requirement_mb", "docker_preflight_status", "preflight_backup")
 METADATA_PROFILES = ("native-strict", "network-compatible", "fake-super", "portable-archive")
 
 LOCK_MOCKS = r'''
@@ -521,7 +527,7 @@ run_with_heartbeat() { printf partial > "$TEST_ROOT/target/test.tar.gz.tmp.$$"; 
 tar() { :; }
 sha256sum() { return 32; }
 export_backup test
-''', ("export_cleanup_on_exit", "export_backup"), expected=32)
+''', ("export_cleanup_on_exit", "is_export_work_file", "export_backup"), expected=32)
         self.assertEqual((self.root / "target/test.tar.gz").read_text(), "old-export")
         self.assertEqual(list((self.root / "target").glob("*.tmp.*")), [])
         state = json.loads((self.root / "state/tasks/export-test.log.json").read_text())
@@ -591,6 +597,35 @@ schedule_run
             with self.subTest(mode=mode):
                 self.run_shell(PREFLIGHT_MOCKS + '\n' + install + '\ninstall_schedule\n', env={"TEST_SCHEDULE_MODE": mode})
                 self.assertIn("hostbackup.sh schedule-run", (self.root / "cron.txt").read_text())
+
+    def test_month_end_cron_wakes_for_every_combination_and_guard_filters_extra_days(self):
+        # Use real calendar month lengths, actual generated cron fields and the
+        # unchanged schedule_run guard; never execute cron or start a backup.
+        install = function("install_schedule").replace('local cron_file="/etc/cron.d/loxberryhostbackup"', 'local cron_file="$TEST_ROOT/cron.txt"')
+        cases = [combo for n in range(1, 5) for combo in itertools.combinations(range(28, 32), n)]
+        script = [install, r'''
+json_get_bool() { echo true; }
+json_get_string() { case "$1" in schedule_mode) echo monthly;; schedule_time) echo 02:00;; schedule_monthday) echo 29;; *) echo 0;; esac; }
+json_get_array_lines() { case "$1" in schedule_monthdays) printf '%s\n' "${days_selected[@]}";; schedule_months) echo '*';; *) echo 0;; esac; }
+''']
+        for combo in cases:
+            script += ["days_selected=(" + " ".join(map(str, combo)) + ")", "install_schedule", "tail -n 1 \"$TEST_ROOT/cron.txt\""]
+        fields = self.run_shell("\n".join(script)).stdout.splitlines()
+        self.assertEqual(len(fields), len(cases))
+        for combo, line in zip(cases, fields):
+            wakes = set(map(int, line.split()[2].split(",")))
+            for year, month in ((2027, 2), (2028, 2), (2027, 4), (2027, 5)):
+                last = calendar.monthrange(year, month)[1]
+                self.assertLessEqual({min(day, last) for day in combo}, wakes, (combo, year, month))
+        # The generated extra cron wake on 28 April must NOT produce a backup;
+        # on 29 and 30 April exactly one backup each must actually start.
+        guard = self.run_shell(script[1] + r'''
+days_selected=(29 31)
+start_backup() { echo "backup $fixture_day"; }
+date() { case "$1" in '+%-d') echo "$fixture_day";; '+%-m') echo 4;; '+%Y-%m-01') echo 2027-04-01;; -d) echo 30;; *) return 77;; esac; }
+for fixture_day in 28 29 30; do (schedule_run); done
+''', ("schedule_run",))
+        self.assertEqual(guard.stdout.splitlines(), ["backup 29", "backup 30"])
 
     def test_service_stop_is_preceded_by_durable_intent(self):
         self.run_shell(r'''

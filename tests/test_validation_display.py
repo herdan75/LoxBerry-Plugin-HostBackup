@@ -153,7 +153,8 @@ class ClosablePanelMarkupTests(unittest.TestCase):
         for panel in ("backup-browser", "restore-panel"):
             self.assertRegex(SOURCE, rf'<a [^>]*data-close-view="{panel}"[^>]*href="[^\"]+"')
             self.assertRegex(SOURCE, rf'<button [^>]*data-show-view="{panel}"[^>]*hidden>')
-        self.assertRegex(SOURCE, r'<details id="restore-plan-details"[^>]*hidden><summary>Restore-Vorschau</summary><pre id="restore-plan-output"')
+        self.assertIn("length($safe_plan) ? ' open' : ' hidden'", SOURCE)
+        self.assertRegex(SOURCE, r'<details id="restore-plan-details"[^>]*\$plan_state><summary>Restore-Vorschau</summary><pre id="restore-plan-output"')
 
     def test_rows_include_completion_details_without_changing_backend_actions(self):
         self.assertIn('render_validation_details($validation, $raw_id)', cgi_function("render_backup_rows"))
@@ -187,6 +188,7 @@ sub reject_request { print encode_json({status => $_[0], output => $_[1]}); exit
 sub json_response { print encode_json({status => '200 OK', data => $_[0]}); exit; }
 '''
             if action == "restore-plan":
+                program += 'sub restore_binding { return "a" x 64; } sub restore_source_root { "/fixture/root" }\n' + cgi_function("reviewed_restore_plan") + "\n"
                 pattern = r"^if \(\$action eq 'restore-plan'\) \{\n.*?^\}"
             else:
                 pattern = r"^if \(\$action =~ /\^\(\?:task-overview\|.*?^\}"

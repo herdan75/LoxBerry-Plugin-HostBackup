@@ -222,6 +222,8 @@ const containerIssueData=[
   {id:'e'.repeat(64),name:'invalid-state',state:'<script>window.unsafeContainer=true</script>',stage:'after_copy'}
 ];
 let actionWiring=false,verificationMode='available',configImportSuccess=false;
+let verificationReply=null,verificationReadError=false;
+const verificationGetRequests=[];
 const wiredRequests=[];
 const runtimeSettingPosts=[];
 const startedTasks={backup:'backup-fixture.log','start-export':'export-fixture.log',import:'import-fixture.log','restore-backup':'restore-fixture.log','restore-files':'restore-files-fixture.log','verify-backup':'verify-fixture.log'};
@@ -267,6 +269,9 @@ const server=http.createServer(async(req,res)=>{
       res.end(fs.readFileSync(file));return;
     }
     const action=url.searchParams.get('action');
+    const verificationResponse=action==='verification-report'&&verificationReply?structuredClone(verificationReply):null;
+    const verificationResponseError=action==='verification-report'&&verificationReadError;
+    if(action==='verification-report')verificationGetRequests.push({method:req.method,backup_id:url.searchParams.get('backup_id')});
     if(req.method==='POST'){
       let body='';for await(const chunk of req)body+=chunk;
       postCount++;assert.equal(req.headers['x-hostbackup-request'],'1');assert.equal(req.headers['x-csrf-token'],'fresh-'+tokenNumber);
@@ -372,6 +377,8 @@ const server=http.createServer(async(req,res)=>{
     }
     if(action==='backup-preview')return json(res,{saved_config:true,backup_mode:'snapshot',metadata_mode:'network-compatible',full_baseline_required:true,excludes:['/fixture/backup/***'],source_volumes:panelFlowFixture?Array.from({length:90},(_,i)=>({path:'/fixture/long-source-'+i,included:true,reason:'Lange Vorprüfung – reine Browser-Testdaten'})):[{path:'/',included:true,reason:'System'}],available_mb:20000,baseline_estimate_mb:3000,...(dockerPreviewMode?{preflight:dockerPreflightFixture()}:watchdogPreviewMode?{preflight:watchdogPreflightFixture()}:{metadata_probe:probe})});
     if(action==='verification-report'){
+      if(verificationResponseError)return json(res,{ok:false,error:'Prüfbericht-Testfehler'},500);
+      if(verificationResponse)return json(res,verificationResponse);
       if(verificationMode==='missing')return json(res,{backup_id:'fixture-ok',status:'not_checked',content_verified:false,report_available:false,message:'Noch keine Dateiinhaltsprüfung vorhanden.'});
       if(['invalid','unreadable'].includes(verificationMode))return json(res,{backup_id:'fixture-ok',status:'error',content_verified:false,report_available:false,message:'Prüfbericht kann nicht gelesen werden.',report_error:verificationMode==='invalid'?'Invalid JSON':'Permission denied'});
       if(verificationMode==='stale')return json(res,{...verificationReport,status:'stale',content_verified:false,report_available:true,message:'Der vorhandene Prüfbericht ist nicht nachweislich dem aktuellen Manifeststand zugeordnet.'});
@@ -388,7 +395,7 @@ const server=http.createServer(async(req,res)=>{
     if(action==='runtime-cleanup-preview')return json(res,actionWiring?{applied:false,preview_digest:'fixture-runtime-digest',keep:[],delete:[],files:[{name:'old.log',directory:'logs',size_bytes:10}]}:{applied:false,keep:[],delete:[],files:[]});
     if(action==='inspect-backup')return json(res,{status:'ok',checks:[{name:'Strukturfixture',ok:true}]});
     if(action==='recovery-sheet'){res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Content-Disposition':'attachment; filename="fixture-ok-recovery.txt"'});res.end('Wiederherstellungsblatt ohne Restore');return;}
-    if(action==='restore-plan')return json(res,{text:'Reine Restore-Vorschau\n'+Array.from({length:80},(_,i)=>'Datei '+i+' <img src=x onerror="window.unsafeRestorePlan=true">').join('\n')});
+    if(action==='restore-plan')return json(res,{preview_binding:'a'.repeat(64),text:'Reine Restore-Vorschau\n'+Array.from({length:80},(_,i)=>'Datei '+i+' <img src=x onerror="window.unsafeRestorePlan=true">').join('\n')});
     if(['download-config','download-export','download-log','diagnostics'].includes(action)){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="fixture-'+action+'.txt"'});res.end('Isolated browser download fixture');return;}
     if(url.pathname==='/system/images/icons/loxberryhostbackup/icon_64.png'){res.writeHead(200,{'Content-Type':'image/png'});res.end(fs.readFileSync(path.join(repo,'icons/icon_64.png')));return;}
     if(url.pathname.startsWith('/system/')){res.writeHead(204);res.end();return;}
@@ -416,6 +423,70 @@ async function configurationControls(page) {
   try { await page.locator('#stop-targets-list [name="stop_targets_loaded"]').waitFor({state:'attached'}); }
   catch (error) { throw new Error(error.message+'; stop-target state: '+JSON.stringify(await page.evaluate(()=>({status:document.querySelector('#stop-targets-status')?.textContent,list:document.querySelector('#stop-targets-list')?.innerHTML,saved:document.querySelector('#hostbackup-app')?.dataset.draftStops})))); }
   return page.evaluate(()=>Array.from(document.getElementById('settings-save-form').elements).filter(node=>node.name&&node.name!=='csrf_token').map(node=>[node.name,node.value,node.checked||false]));
+}
+async function checkListExperience(browser,base) {
+  const render = (raw) => {
+    const program = backupRowsProgram.replace(quote(JSON.stringify(backupFixture)), quote(raw));
+    return process.platform==='win32'
+      ? execFileSync('C:/Program Files/Git/bin/bash.exe',['-s'],{cwd:repo,input:`PERL5LIB=${quote(perlLib)} LBPDATADIR=${quote(posix(temp))} REQUEST_METHOD=GET REMOTE_USER=fixture HTTP_USER_AGENT=fixture perl -e ${quote(program)}\n`,encoding:'utf8'})
+      : execFileSync('perl',['-e',program],{cwd:repo,env:{...process.env,PERL5LIB:perlLib,LBPDATADIR:temp,REQUEST_METHOD:'GET',REMOTE_USER:'fixture',HTTP_USER_AGENT:'fixture'},encoding:'utf8'});
+  };
+  const markup=render(JSON.stringify([{...backupFixture[0],backup_id:'fixture-live',status:'running',validation:{}},...backupFixture]));
+  const empty=render('[]');
+  assert.match(empty,/Noch keine Backups/);
+  for(const malformed of ['not json','{}','[null]']) {const out=render(malformed);assert.match(out,/konnte nicht geladen/);assert.doesNotMatch(out,/Noch keine Backups/);}
+  for(const [view,width,height] of [['desktop',1440,1000],['mobile',390,844]]) {
+    const page=await browser.newPage({viewport:{width,height}});const before=postCount;
+    let list='failure',state='unknown',releaseOld,startedOld,localSaveCount=0;
+    await page.route('**/*',async route=>{
+      const action=new URL(route.request().url()).searchParams.get('action');
+      if(action==='save-config'){
+        const fields=new URLSearchParams(route.request().postData());
+        assert.equal(fields.get('backup_root'),'/fixture/list-draft');++localSaveCount;
+        return route.fulfill({status:200,contentType:'application/json',body:'{"ok":true}'});
+      }
+      if(action==='backup-list'&&list==='pending'){
+        const pending=new Promise(resolve=>releaseOld=resolve);startedOld();await pending;
+        return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:markup});
+      }
+      if(action==='backup-list')return route.fulfill({status:list==='failure'?500:200,contentType:'text/html; charset=utf-8',body:list==='failure'?'unavailable':list==='empty'?empty:markup});
+      if(action==='task-overview')return route.fulfill({status:state==='error'?500:200,contentType:'application/json',body:JSON.stringify({tasks:state==='unknown'?[]:[{task:'backup-fixture-live.log',state}],active_task:state==='running'?'backup-fixture-live.log':null,target:{}})});
+      return route.continue();
+    });
+    try {
+      await page.goto(base);const listRetry=page.locator('#backup-list-retry'),notice=page.locator('#backup-list-message');
+      await page.waitForFunction(()=>document.querySelector('#backup-list-message').textContent.includes('unbekannt'));
+      await page.locator('#backup-root-input').fill('/fixture/list-draft');
+      for(const id of ['backups','backup-settings','task-monitor','operational-overview']){
+        const shortcut=page.locator('.section-shortcuts a[href="#'+id+'"]');await shortcut.focus();await page.keyboard.press('Enter');
+        assert.equal(await page.evaluate(()=>document.activeElement.id),id);
+      }
+      list='ready';await listRetry.click();const row=page.locator('tr[data-live-backup="fixture-live"]');await row.waitFor();assert.equal(await notice.textContent(),'');
+      const manage=row.locator('[data-live-backup-manage]'),progress=row.locator('[data-show-backup-progress]');
+      assert.equal(await progress.isVisible(),false);assert.equal(await row.locator('.delete-backup-form button[type="submit"]').isVisible(),false);
+      const poll=async expected=>{await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));await page.waitForFunction(expected);};
+      state='running';await poll(()=>!document.querySelector('[data-show-backup-progress]').hidden);
+      assert.equal(await manage.isVisible(),false);await progress.click();assert.equal(await page.evaluate(()=>document.activeElement.id),'task-monitor');
+      state='error';await poll(()=>document.querySelector('[data-show-backup-progress]').hidden&&document.querySelector('[data-live-backup-manage]').hidden);
+      state='interrupted';await poll(()=>document.querySelector('[data-live-backup-state]').textContent==='Vorgang beendet');assert.equal(await manage.isVisible(),true);
+      list='failure';await listRetry.click();await page.waitForFunction(()=>document.querySelector('#backup-list-message').textContent.includes('zuletzt geladene Stand'));
+      assert.equal(await row.isVisible(),true);assert.equal(await listRetry.textContent(),'Liste erneut laden');
+      list='empty';await listRetry.click();await page.locator('#backup-list-body').getByText(/Noch keine Backups/).waitFor();assert.equal(await notice.textContent(),'');
+      assert.equal(await page.locator('#backup-root-input').inputValue(),'/fixture/list-draft');assert.equal(postCount,before);
+      receipts.push(view+': section shortcuts work by keyboard; list failure, retry, stale-data indication, true empty and malformed output stay distinct; only confirmed live tasks offer progress, without deletion or POST');
+      list='ready';await listRetry.click();await row.waitFor();
+      list='pending';const oldStarted=new Promise(resolve=>startedOld=resolve);await listRetry.click();await oldStarted;
+      list='failure';await page.locator('#settings-change-popup button[type="submit"]').click();
+      await page.waitForFunction(()=>document.querySelector('#backup-list-message').textContent.includes('unbekannt'));
+      assert.equal(localSaveCount,1);assert.equal(await row.count(),0);assert.equal(await page.locator('#backup-list-body form').count(),0);
+      assert.doesNotMatch(await notice.textContent(),/zuletzt geladene/);
+      const incoming=page.waitForResponse(response=>new URL(response.url()).searchParams.get('action')==='backup-list'&&response.status()===200);
+      releaseOld();await incoming;await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(await row.count(),0,'late data from the previous target must not expose its actions');
+      list='empty';await listRetry.click();await page.locator('#backup-list-body').getByText(/Noch keine Backups/).waitFor();
+      assert.equal(localSaveCount,1);assert.equal(postCount,before);receipts.push(view+': saved target change clears rows and their actions before retry; late list response from the previous target cannot restore them');
+    } finally {await page.close();}
+  }
 }
 async function checkIntegrityProgress(browser,base) {
   const previousFinished=taskFinished;taskFinished=false;
@@ -539,6 +610,114 @@ async function checkIntegrityProgress(browser,base) {
       } finally {await page.close();}
     }
   } finally {integrityFixture=null;taskFinished=previousFinished;}
+}
+async function checkIntegrityReport(browser,base) {
+  const previousFinished=taskFinished;taskFinished=false;
+  const firstTask='verify-20261129-opaque-123.log',secondTask='verify-unrelated-name-456.log';
+  const firstBackup='20261128-233605-261659',secondBackup='custom_id-with-dashes.7';
+  const status=(taskId,backupId,fields={})=>{integrityFixture={fixture_task:taskId,state:'finished',phase:'verified',now:100,mtime:100,content_b64:'',verification_backup_id:backupId,...fields};};
+  const reportFor=(backupId,fields={})=>({backup_id:backupId,status:'verified',checked_at:'2026-11-28T10:00:00Z',baseline_at:'2026-11-27T09:00:00Z',content_verified:true,report_available:true,changes:[],...fields});
+  try {
+    for(const [view,width,height] of [['desktop',1440,1100],['mobile',390,844]]) {
+      status(firstTask,firstBackup);verificationReply=reportFor(firstBackup);verificationReadError=false;reportDelay=0;
+      const page=await browser.newPage({viewport:{width,height}});page.on('pageerror',error=>errors.push(error.message));
+      const frame=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      const select=async taskId=>{await page.locator('#task-history').evaluate((node,id)=>{if(!Array.from(node.options).some(option=>option.value===id))node.add(new Option(id,id));node.value=id;node.dispatchEvent(new Event('change',{bubbles:true}));},taskId);};
+      const poll=async taskId=>{const reply=page.waitForResponse(response=>response.url().includes('action=task-status')&&new URL(response.url()).searchParams.get('task')===taskId);await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));await reply;await frame();};
+      try {
+        await page.goto(base);await configurationControls(page);await select(firstTask);
+        const form=page.locator('#integrity-report-form'),button=form.locator('button[type="submit"]'),report=page.locator('#operation-result');
+        await form.waitFor({state:'visible'});
+        assert.equal(await form.getAttribute('method'),'get');assert.equal(await form.locator('[name="backup_id"]').inputValue(),firstBackup);
+        assert.equal(await form.getAttribute('data-report-task'),firstTask);
+        assert.equal(await button.innerText(),'Prüfbericht anzeigen');
+        assert.match(await page.locator('#integrity-result').innerText(),/zuletzt gespeicherten Prüfbericht/);
+        assert.match(await page.locator('#integrity-result').innerText(),/Prüfdatum/);
+        assert.match(await page.locator('#integrity-result').innerText(),/ohne eine neue Prüfung zu starten/);
+        await page.locator('[name="backup_root"]').fill('/draft/keep-report');const postsBefore=postCount;
+        const openReport=async()=>{const reply=page.waitForResponse(response=>new URL(response.url()).searchParams.get('action')==='verification-report');await button.click();await reply;await frame();};
+        const closeReport=async()=>{await report.locator('[data-close-view="operation-result"]').click();await report.waitFor({state:'hidden'});};
+        const getsBefore=verificationGetRequests.length;
+        await button.focus();
+        await poll(firstTask);assert.equal(await page.evaluate(()=>!!document.activeElement.closest('#integrity-report-form')),true,'Unchanged terminal polling preserves keyboard focus on the report button');
+        const firstReply=page.waitForResponse(response=>new URL(response.url()).searchParams.get('action')==='verification-report');
+        await page.keyboard.press('Enter');await firstReply;await report.waitFor({state:'visible'});await frame();
+        assert.deepEqual(verificationGetRequests.slice(getsBefore),[{method:'GET',backup_id:firstBackup}],'Keyboard action reads exactly the backend-bound backup, without parsing the task name');
+        assert.match(await report.innerText(),new RegExp(firstBackup));assert.match(await report.innerText(),/2026-11-28T10:00:00Z/);
+        assert.match(await report.innerText(),/früheren oder späteren Prüflauf/);
+        assert.equal(await page.locator('#verification-download').isVisible(),true);
+        assert.equal(await page.evaluate(()=>document.activeElement.id),'operation-result');
+        await report.evaluate(node=>node.scrollIntoView({block:'start'}));
+        await report.screenshot({path:path.join(temp,'integrity-report-'+view+'.png')});
+        assert.ok((await report.boundingBox()).width<=width,'The report stays inside the viewport');
+        await closeReport();assert.equal(await page.evaluate(()=>!!document.activeElement.closest('#integrity-report-form')),true,'Closing returns keyboard focus to its report opener');
+        const readCount=verificationGetRequests.length;
+        await page.locator('#operation-result-toggle').click();await report.waitFor({state:'visible'});await closeReport();
+        assert.equal(verificationGetRequests.length,readCount,'Reopening an already displayed report does not rerun verification or re-read it');
+
+        for(const [state,phase] of [['finished','baseline_created'],['finished','verified'],['failed','changed'],['failed','failed'],['interrupted','process_missing']]) {
+          status(firstTask,firstBackup,{state,phase});await poll(firstTask);
+          assert.equal(await form.isVisible(),true,'A known terminal task offers its stored report even when verification failed');
+          assert.equal(await form.locator('[name="backup_id"]').inputValue(),firstBackup);
+        }
+        for(const [kind,fields,expected,download] of [
+          ['missing',{status:'not_checked',report_available:false,content_verified:false,message:'Noch kein gespeicherter Bericht.'},/Noch kein Bericht|Noch kein gespeicherter Bericht/,false],
+          ['stale',{status:'stale',content_verified:false,message:'Früherer Bericht, nicht dem aktuellen Stand zugeordnet.'},/nicht sicher zuordnen|Früherer Bericht/,true],
+          ['unreadable',{status:'error',report_available:false,content_verified:false,message:'Der gespeicherte Bericht ist nicht lesbar.'},/nicht lesbar/,false]
+        ]) {
+          verificationReply=reportFor(firstBackup,fields);await openReport();await report.waitFor({state:'visible'});
+          assert.match(await report.innerText(),expected,kind);assert.equal(await page.locator('#verification-download').isVisible(),download,kind+' download availability follows the stored report');
+          assert.doesNotMatch(await report.innerText(),/Dateien stimmen mit der gespeicherten Prüfsummen-Basis überein/,kind+' cannot masquerade as a successful comparison');
+          await closeReport();
+        }
+        verificationReply=reportFor(secondBackup,{message:'WRONG_BACKUP_PAYLOAD'});await openReport();
+        assert.equal(await report.isVisible(),false,'A mismatched response identity cannot be shown as this task report');
+        assert.ok((await page.locator('#action-feedback').getAttribute('class')).split(' ').includes('error'));
+        assert.doesNotMatch(await page.locator('#operation-result').innerText(),/WRONG_BACKUP_PAYLOAD/);
+        verificationReadError=true;await openReport();
+        assert.match(await page.locator('#action-feedback').innerText(),/Prüfbericht-Testfehler/);assert.equal(await report.isVisible(),false);
+        verificationReadError=false;
+
+        for(const invalid of [undefined,null,'','../other','unsafe\nname','<img src=x onerror=alert(1)>']) {
+          status(firstTask,invalid);await poll(firstTask);
+          assert.equal(await form.isVisible(),false,'Missing or invalid mapping must not leave a usable report action');
+          assert.equal(await form.locator('[name="backup_id"]').inputValue(),'');
+        }
+        status(firstTask,firstBackup,{state:'running',phase:'verifying'});await poll(firstTask);
+        assert.equal(await form.isVisible(),false);assert.equal(await form.locator('[name="backup_id"]').inputValue(),'','An unfinished task cannot retain an old terminal report target');
+        status(task,firstBackup);await select(task);await poll(task);
+        assert.equal(await form.isVisible(),false);assert.equal(await form.locator('[name="backup_id"]').inputValue(),'','A non-verification task never receives this action');
+
+        for(const errorResponse of [false,true]) {
+          status(firstTask,firstBackup);await select(firstTask);await form.waitFor({state:'visible'});
+          verificationReply=reportFor(firstBackup,{message:'LATE_OLD_TASK_REPORT'});verificationReadError=errorResponse;reportDelay=500;
+          if(await page.locator('#action-feedback').isVisible())await page.locator('[data-close-view="action-feedback"]').click();
+          const started=page.waitForRequest(request=>new URL(request.url()).searchParams.get('action')==='verification-report');
+          const finished=page.waitForResponse(response=>new URL(response.url()).searchParams.get('action')==='verification-report');
+          await button.click();await started;
+          status(secondTask,secondBackup);await select(secondTask);await finished;await poll(secondTask);
+          assert.equal(await form.locator('[name="backup_id"]').inputValue(),secondBackup,'Task changes use the second explicit backend mapping');
+          assert.equal(await form.getAttribute('data-report-task'),secondTask);
+          assert.equal(await report.isVisible(),false,'A late old-task report cannot open after task selection changed');
+          assert.doesNotMatch(await page.locator('#action-feedback').innerText(),/Prüfbericht-Testfehler/,'A late error cannot overwrite the selected task feedback');
+        }
+        verificationReadError=false;reportDelay=0;verificationReply=reportFor(secondBackup);
+        await openReport();await report.waitFor({state:'visible'});assert.match(await report.innerText(),new RegExp(secondBackup));await closeReport();
+        assert.deepEqual(verificationGetRequests.at(-1),{method:'GET',backup_id:secondBackup});
+
+        reportDelay=500;
+        const closeStarted=page.waitForRequest(request=>new URL(request.url()).searchParams.get('action')==='verification-report');
+        const closeFinished=page.waitForResponse(response=>new URL(response.url()).searchParams.get('action')==='verification-report');
+        await button.click();await closeStarted;await page.locator('#task-monitor-toggle').click();await closeFinished;await frame();
+        assert.equal(await page.locator('#task-monitor-content').isVisible(),false);assert.equal(await report.isVisible(),false,'Closing live status cancels only its pending report presentation');
+        reportDelay=0;
+        await page.locator('#task-monitor-toggle').click();await form.waitFor({state:'visible'});await openReport();await report.waitFor({state:'visible'});await closeReport();
+        assert.equal(await page.locator('[name="backup_root"]').inputValue(),'/draft/keep-report');
+        assert.equal(postCount,postsBefore,'Showing reports never POSTs, starts another verification or saves the draft');
+        receipts.push(view+': terminal integrity report button uses the explicit task-to-backup binding and GET only; verifies response identity, preserves honest missing/stale/error states, rejects late task/close responses and keeps drafts, keyboard focus and closable reports');
+      } finally {verificationReply=null;verificationReadError=false;reportDelay=0;await page.close();}
+    }
+  } finally {integrityFixture=null;verificationReply=null;verificationReadError=false;reportDelay=0;taskFinished=previousFinished;}
 }
 async function checkDockerPreflight(browser,base) {
   const previousFinished=taskFinished;taskFinished=true;
@@ -878,7 +1057,7 @@ async function checkResultPanels(browser,base) {
       await selected.locator('#restore-panel [name="restore_challenge"]').fill('fixture-ok');
       await selected.locator('#backup-browser details').evaluate(node=>node.open=true);
       await selected.locator('#backup-browser [name="path"]').fill('etc/hostname');await selected.locator('#backup-browser [name="destination"]').fill('/fixture/restored-files');
-      const selectionInputs=()=>selected.locator('#restore-panel input,#restore-panel textarea,#backup-browser input').evaluateAll(nodes=>nodes.filter(node=>node.name!=='csrf_token').map(node=>[node.name,node.value,node.checked]));
+      const selectionInputs=()=>selected.locator('#restore-panel input,#restore-panel textarea,#backup-browser input').evaluateAll(nodes=>nodes.filter(node=>!['csrf_token','preview_binding'].includes(node.name)).map(node=>[node.name,node.value,node.checked]));
       const selectionDraft=await selectionInputs(),settingsDraft=await configurationControls(selected);
       await selected.locator('[data-restore-preview]').click();await visible(selected,'#restore-plan-details');
       await selected.waitForFunction(()=>document.querySelector('#restore-plan-output').textContent.includes('Datei 79'));
@@ -891,6 +1070,18 @@ async function checkResultPanels(browser,base) {
         assert.deepEqual(await selectionInputs(),selectionDraft);assert.deepEqual(await configurationControls(selected),settingsDraft);
       }
       assert.equal(htmlCount,selectedHtml,'Closing and reopening file/restore views must not navigate');assert.equal(postCount,selectedPosts,'Restore preview and visibility controls never execute a restore');
+      const destination=selected.locator('#restore-panel [name="restore_destination"]'),binding=selected.locator('#restore-panel [name="preview_binding"]');
+      const volumeMap=selected.locator('#restore-panel [name="restore_volume_map"]');
+      await volumeMap.evaluate(node=>node.closest('details').open=true);await volumeMap.fill('[ ]');
+      assert.equal(await binding.inputValue(),'');assert.equal(await selected.locator('#restore-plan-details').isVisible(),false);
+      let releaseOldPlan,oldPlanStarted;const delayedRestore=new Promise(resolve=>releaseOldPlan=resolve),pendingRestore=new Promise(resolve=>oldPlanStarted=resolve);
+      await selected.route(/action=restore-plan/,async route=>{oldPlanStarted();await delayedRestore;await route.fulfill({json:{text:'Old target A',preview_binding:'b'.repeat(64)}});});
+      await selected.locator('[data-restore-preview]').click();await pendingRestore;
+      await destination.fill('/fixture/target-B');await destination.fill('/fixture/rescue-root');
+      const late=selected.waitForResponse(response=>new URL(response.url()).searchParams.get('action')==='restore-plan');
+      releaseOldPlan();await late;await selected.waitForLoadState('networkidle');
+      assert.equal(await binding.inputValue(),'');assert.equal(await selected.locator('#restore-plan-output').textContent(),'');
+      assert.equal(await selected.locator('#restore-plan-details').isVisible(),false);assert.equal(postCount,selectedPosts);
       receipts.push(view+': actual CGI file-browser and restore panels close/reopen in place with all drafts intact; restore preview is keyboard-collapsible, escaped and read-only');
       await selected.close();
     }
@@ -946,6 +1137,7 @@ async function checkActionWiring(browser,base) {
     receipts.push('Service clear/recommended presets operate on actual CGI checkboxes, keep changes unsaved and can return exactly to the saved baseline without a POST');
 
     await page.locator('#restore-panel [name="restore_destination"]').fill('/fixture/rescue-root');await page.locator('#restore-panel [name="restore_challenge"]').fill('fixture-ok');await page.locator('#restore-panel [name="confirm_restore"]').check();
+    await page.locator('[data-restore-preview]').click();await page.waitForFunction(()=>document.querySelector('[name="preview_binding"]').value.length===64);
     await page.locator('#backup-browser details').evaluate(node=>node.open=true);await page.locator('#backup-browser [name="path"]').fill('etc/hostname');await page.locator('#backup-browser [name="destination"]').fill('/fixture/restored-files');
     await page.locator('[name="backup_archive"]').setInputFiles({name:'fixture-backup.tar.gz',mimeType:'application/gzip',buffer:Buffer.from('Isolated upload fixture, never sent to a real backend')});
     await submit('restore-backup',null,true);
@@ -1354,13 +1546,15 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     const base='http://127.0.0.1:'+server.address().port+'/';
     const launch={headless:true};if(process.env.HOSTBACKUP_BROWSER_EXECUTABLE)launch.executablePath=process.env.HOSTBACKUP_BROWSER_EXECUTABLE;
     browser=await chromium.launch(launch);
-    if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','integrity-progress'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
+    if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','integrity-progress','integrity-report','list-experience'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
       if(process.env.HOSTBACKUP_BROWSER_FOCUS==='actions'){await checkActionWiring(browser,base);const afterImport=await browser.newPage();await afterImport.close();}
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='stops')await checkStopTargets(browser,base);
+      else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='list-experience')await checkListExperience(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='runtime')await checkRuntimeLogs(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='container-issues')await checkContainerIssues(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='failure-acknowledgement')await checkFailureAcknowledgement(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='integrity-progress')await checkIntegrityProgress(browser,base);
+      else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='integrity-report')await checkIntegrityReport(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='watchdog')await checkWatchdogPreflight(browser,base);
       else await checkResultPanels(browser,base);
       assert.deepEqual(errors,[]);
@@ -1825,6 +2019,8 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     await checkContainerIssues(browser,base);
     await checkFailureAcknowledgement(browser,base);
     await checkIntegrityProgress(browser,base);
+    await checkIntegrityReport(browser,base);
+    await checkListExperience(browser,base);
     await checkWatchdogPreflight(browser,base);
     await checkDockerPreflight(browser,base);
     assert.deepEqual(errors,[]);

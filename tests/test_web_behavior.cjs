@@ -167,6 +167,12 @@ assert.equal(ui.integrityProgress('ordinary log prefix: '+boundaryTail,progressN
 assert.deepEqual(ui.integrityProgress('ordinary log prefix\n'+boundaryTail,progressNow),progressRecord,'A real line boundary exactly at the tail limit remains valid');
 assert.equal(JSON.stringify(progressRecord),JSON.stringify({schema_version:1,kind:'integrity',phase:'reading',updated_at:progressNow-10,entries_checked:3,files_checked:2,bytes_read:4096,bytes_total:8192}),'Parsing never changes input evidence');
 const baselineOutcome=ui.integrityOutcome('finished','baseline_created');
+for(const id of ['20261101-020002-947137','fixture-ok','with_many-parts_1.2','_backup','-backup','x']) {
+  assert.equal(ui.validReportBackupId(id),true,'Backend-approved backup ID can be used for a read-only report');
+}
+for(const id of ['',null,undefined,1,{},[],'.hidden','..','two..dots','/absolute','a/b','a\\b','a\nb','a\n','<script>','space name','x'.repeat(256)]) {
+  assert.equal(ui.validReportBackupId(id),false,'Missing or unsafe report ID cannot be exposed as an action');
+}
 const firstActivity=ui.integrityProgressUpdate(null,progressRecord,progressNow);
 assert.equal(firstActivity.changed,true);assert.equal(firstActivity.fresh,true);
 assert.equal(firstActivity.progress,progressRecord);

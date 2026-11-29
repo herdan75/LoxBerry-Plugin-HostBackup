@@ -50,8 +50,15 @@ BEGIN {
     *CORE::GLOBAL::readpipe = sub {
         my ($command) = @_;
         my $action = $params->{action} || '';
+        if ($ENV{NOTICE_RESTORE_ROOT} && $command =~ /'config'/) { $? = 0; return JSON::PP::encode_json({backup_root=>$ENV{NOTICE_RESTORE_ROOT}}); }
+        if ($action eq 'restore-backup') {
+            if ($command =~ /'restore-plan'/) { $? = 0; return "Preview for fixture destination"; }
+            if ($command =~ /'preflight-restore'/) { $? = 0; return '{"status":"ok"}'; }
+            if ($command =~ /'start-restore'/) { $? = 0; return "started fixture"; }
+        }
         $action = 'delete' if $action eq 'delete-backup';
         $action = 'target-info' if $action eq 'target-notice';
+        $action = 'list' if $action eq 'backup-list';
         if (length($action) && $command =~ /\Asudo -n '[^']+' '\Q$action\E'(?: |$)/) {
             $? = int($ENV{NOTICE_BACKEND_STATUS} || 0) << 8;
             return pack('H*', $ENV{NOTICE_BACKEND_HEX});
@@ -139,6 +146,22 @@ class WebNoticeEncodingTests(unittest.TestCase):
         self.assertIs(result["ok"], False)
         self.assertEqual(result["error"], "Der Fehlerhinweis hat sich geändert. Bitte die aktuelle Meldung prüfen.")
 
+    def test_interrupted_export_can_retry_and_finished_trio_can_be_downloaded(self):
+        row = {"backup_id":"fixture", "status":"complete", "validation":{"status":"ok"}, "export_status":"interrupted"}
+        for previous in (True, False):
+            _, body = self.request({"action":"backup-list"}, reply=json.dumps([{**row, "previous_export_present":previous}]))
+            text = body.decode("utf-8", errors="strict")
+            self.assertIn("Export unterbrochen", text)
+            self.assertIn('value="start-export"', text)
+            self.assertEqual('value="download-export"' in text, previous)
+
+    def test_target_notice_unknown_free_space_is_not_zero(self):
+        _, body = self.request({"action":"target-notice"}, reply=json.dumps({
+            "configured":True, "status":"error", "available_mb":None, "fs_type":"cifs"}))
+        text = body.decode("utf-8", errors="strict")
+        self.assertIn("freier Speicher nicht ermittelbar", text)
+        self.assertNotIn("0 MB", text)
+
     def test_repository_unavailable_notice_has_readable_umlauts(self):
         headers, result = self.json_request({"action": "repository-status"}, status=1)
         self.assertIn(b"503 Service Unavailable", headers)
@@ -148,6 +171,42 @@ class WebNoticeEncodingTests(unittest.TestCase):
         _, result = self.json_request({"action": "restore-plan", "backup_id": "fixture"}, reply=BACKEND_TEXT)
         self.assertEqual(result["text"], BACKEND_TEXT)
         self.assertIs(result["ok"], True)
+
+    def test_only_reviewed_restore_fields_can_start(self):
+        base = {"action": "restore-plan", "backup_id": "fixture", "destination": "/mnt/A",
+                "volume_map": "[\n]"}
+        _, result = self.json_request(base, reply="Fixture plan")
+        binding = result["preview_binding"]
+        self.assertRegex(binding, r"^[a-f0-9]{64}$")
+        submit = {"action": "restore-backup", "backup_id": "fixture", "restore_challenge": "fixture",
+                  "confirm_restore": "1", "restore_destination": "/mnt/A", "restore_volume_map": "[\r\n]",
+                  "preview_binding": binding}
+        for edit in ({"restore_destination": "/mnt/B"}, {"restore_destination": ""}, {"restore_volume_map": "[{}]"},
+                     {"backup_id": "other", "restore_challenge": "other"}, {"preview_binding": ""}):
+            with self.subTest(edit=edit):
+                headers, result = self.json_request({**submit, **edit}, method="POST")
+                self.assertIn(b"400", headers)
+                self.assertIn("Vorschau", result["error"])
+                self.assertNotIn("redirect", result)
+        headers, result = self.json_request(submit, method="POST")
+        self.assertIn(b"200", headers)
+        self.assertIn("active_task=restore-fixture.log", result["redirect"])
+        headers, result = self.json_request(submit, method="POST", environment={"NOTICE_RESTORE_ROOT":"/other-disk"})
+        self.assertIn(b"400", headers)
+        self.assertIn("Vorschau", result["error"])
+
+    def test_failed_preview_returns_no_binding_and_html_preview_never_starts_restore(self):
+        _, failure = self.json_request({"action":"restore-plan", "backup_id":"fixture",
+                                        "destination":"/mnt/B"}, reply="offline", status=1)
+        self.assertNotIn("preview_binding", failure)
+        headers, body = self.request({"action":"restore-backup","backup_id":"fixture",
+                                      "restore_preview_only":"1","restore_destination":"/mnt/B",
+                                      "confirm_restore":"1","restore_challenge":"fixture"},
+                                     method="POST", ajax=False)
+        self.assertNotIn(b"Location:", headers)
+        self.assertIn(b'Preview for fixture destination', body)
+        self.assertIn(b'name="restore_destination" value="/mnt/B"', body)
+        self.assertRegex(body, rb'name="preview_binding" value="[a-f0-9]{64}"')
 
     def test_background_start_returns_readable_notice_not_internal_key(self):
         for action, task, label in (

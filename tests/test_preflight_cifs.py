@@ -28,7 +28,7 @@ ENABLED = bool(TARGET) and sys.platform.startswith("linux") and os.geteuid() == 
 FUNCTIONS = (
     "json_escape", "current_mount_value", "metadata_mode", "portable_snapshot",
     "portable_helper", "metadata_capability_probe", "require_root_permission_ack",
-    "checked_source_info", "baseline_space_requirement_mb", "backup_inode_status", "docker_preflight_status", "watchdog_guard_probe", "preflight_backup",
+    "checked_source_info", "baseline_space_requirement_mb", "backup_available_mb", "backup_inode_status", "docker_preflight_status", "watchdog_guard_probe", "preflight_backup",
 )
 
 

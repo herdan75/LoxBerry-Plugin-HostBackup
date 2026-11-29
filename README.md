@@ -1144,6 +1144,14 @@ nach dem Backup aufzuräumen.
 
 ## Live-Status
 
+**Entwicklungsstand:** Über die Sprunglinks im Seitenkopf gelangst du direkt zu
+Übersicht, Live-Status, Backups oder Einstellungen. Bei einem bestätigten aktiven
+Backup führt die Liste zum Fortschritt statt zur Bereinigung. Ist die Liste
+vorübergehend nicht lesbar, kannst du sie erneut laden; ein noch angezeigter
+älterer Stand ist nicht mit einer aktuellen oder leeren Liste gleichzusetzen.
+Ein abgeschlossener Import bleibt auch dann abgeschlossen, wenn sein
+Detailprotokoll bereits bereinigt wurde.
+
 Übersicht und Live-Status haben wie die Einstellungen weisse Inhaltsflächen.
 In der Übersicht stehen Beschriftung und Wert mit Abstand untereinander;
 direkt sichtbar bleiben letztes erfolgreiches Backup, nächster Termin, aktueller
@@ -1178,7 +1186,16 @@ Struktur- und Repository-Prüfungen liefern nicht in jedem Schritt laufende Zäh
 Bleiben Messwerte länger aus, weist die Anzeige darauf hin; der Punkt ruht und
 ein vorhandener Balken wird ausgeblendet. Schliessen der Anzeige beendet keine Prüfung.
 
-Nach Abschluss steht das Ergebnis oberhalb des technischen Protokolls:
+Nach Abschluss steht das Ergebnis oberhalb des technischen Protokolls.
+
+Der Button **Prüfbericht anzeigen** im Live-Status öffnet direkt den zuletzt
+gespeicherten Bericht des zugeordneten Backups am eingestellten Ziel. Er startet
+keine neue Prüfung und verändert keine Einstellungen. Backup-ID und Prüfdatum
+bleiben sichtbar: Bei mehreren Prüfläufen oder einem fehlgeschlagenen Lauf kann
+der gespeicherte Bericht aus einem anderen Lauf stammen. Die Ergebnisansicht
+lässt sich schliessen und wieder anzeigen, ohne die Vergleichsbasis zu löschen.
+
+Die Ergebnisanzeige unterscheidet:
 
 - **Prüfsummen erfolgreich erstellt – Vergleichsbasis gespeichert:** erster Lauf
   ohne frühere Prüfbasis; kein rückwirkender Nachweis der ursprünglichen Sicherung.
@@ -1188,6 +1205,12 @@ Nach Abschluss steht das Ergebnis oberhalb des technischen Protokolls:
   prüfen; die Vergleichsbasis bleibt unverändert.
 - **Integritätsprüfung nicht erfolgreich abgeschlossen:** Fehler im Protokoll
   prüfen; ein älterer Prüfbericht bestätigt diesen fehlgeschlagenen Lauf nicht.
+
+Ein separates Löschen der Vergleichsbasis wird nicht angeboten. Wird ein Backup
+über HostBackup gelöscht, werden auch seine zugehörige Prüfbasis, der Prüfbericht
+und persönliche Restore-Testeinträge bereinigt. Ein Bereinigungsfehler wird als
+Warnung gemeldet; Fehlerhinweise zurücksetzen oder Logs bereinigen löscht diese
+Prüfdaten nicht.
 
 **Ab 1.2.2-beta:** Geladene Prüfergebnisse, Aktionsmeldungen,
 Restore-Vorschauen und der Live-Status lassen sich vollständig schliessen und
@@ -1311,6 +1334,11 @@ Die zum Backup gespeicherten Ausschlüsse bleiben beim Restore geschützt;
 fehlende oder unsichere Ausschlussdateien blockieren den Vorgang.
 
 Der Restore ist deshalb absichtlich mehrstufig:
+
+Im Entwicklungsstand ist die Vorschau an Backup-ID, Zielpfad und Volume-Zuordnung
+gebunden. Änderst du diese Angaben, erstelle die Vorschau erneut. Die Bestätigung
+ersetzt keine aktuelle Ziel- oder Dateisystemprüfung durch das Backend. Auch ohne
+JavaScript kannst du erst die Vorschau erstellen und anschliessend separat starten.
 
 1. In der Backup-Liste beim gewünschten Backup `Restore` wählen.
 2. Ziel und gegebenenfalls Volume-Zuordnungen angeben; Restore-Check und echte
