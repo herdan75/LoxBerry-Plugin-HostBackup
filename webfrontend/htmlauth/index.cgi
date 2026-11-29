@@ -2127,7 +2127,7 @@ $csrf_html
 </div>
 <details class="notice error" id="task-container-issues" hidden></details>
 <section id="integrity-progress-panel" class="integrity-progress-panel" aria-label="Fortschritt der Integritätsprüfung" hidden>
-<strong id="integrity-progress-title"></strong>
+<div class="integrity-progress-heading"><span id="integrity-activity-dot" aria-hidden="true" hidden></span><strong id="integrity-progress-title"></strong></div>
 <progress data-role="none" id="integrity-progress" max="100" aria-labelledby="integrity-progress-title" aria-describedby="integrity-progress-detail"></progress>
 <p id="integrity-progress-detail"></p>
 <p class="muted" id="integrity-progress-age"></p>

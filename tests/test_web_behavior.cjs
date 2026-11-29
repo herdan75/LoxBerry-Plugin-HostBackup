@@ -167,6 +167,24 @@ assert.equal(ui.integrityProgress('ordinary log prefix: '+boundaryTail,progressN
 assert.deepEqual(ui.integrityProgress('ordinary log prefix\n'+boundaryTail,progressNow),progressRecord,'A real line boundary exactly at the tail limit remains valid');
 assert.equal(JSON.stringify(progressRecord),JSON.stringify({schema_version:1,kind:'integrity',phase:'reading',updated_at:progressNow-10,entries_checked:3,files_checked:2,bytes_read:4096,bytes_total:8192}),'Parsing never changes input evidence');
 const baselineOutcome=ui.integrityOutcome('finished','baseline_created');
+const firstActivity=ui.integrityProgressUpdate(null,progressRecord,progressNow);
+assert.equal(firstActivity.changed,true);assert.equal(firstActivity.fresh,true);
+assert.equal(firstActivity.progress,progressRecord);
+const repeatedActivity=ui.integrityProgressUpdate(progressRecord,{...progressRecord},progressNow);
+assert.equal(repeatedActivity.changed,false,'Repeated polling of the same record cannot pulse again');
+assert.equal(repeatedActivity.progress,progressRecord);
+assert.equal(ui.integrityProgressUpdate(progressRecord,null,progressNow).changed,false,'A missing log record cannot acknowledge new activity');
+assert.equal(ui.integrityProgressUpdate(null,null,progressNow).progress,null);
+assert.equal(ui.integrityProgressUpdate(null,progressRecord,progressNow+21).fresh,false,'Older than 30 seconds must be static');
+assert.equal(ui.integrityProgressUpdate(null,{...progressRecord,updated_at:progressNow+1},progressNow).fresh,false,'Future timestamps cannot claim current activity');
+for(const patch of [{updated_at:progressRecord.updated_at-1},{bytes_read:0},{files_checked:1},{entries_checked:2},{phase:'structure'}]) {
+  const update=ui.integrityProgressUpdate(progressRecord,{...progressRecord,...patch},progressNow);
+  assert.equal(update.changed,false,'Out-of-order measurement cannot pulse: '+JSON.stringify(patch));
+  assert.equal(update.progress,progressRecord,'Do not regress displayed measurements');
+}
+assert.equal(ui.integrityProgressUpdate(progressRecord,newerProgress,progressNow).changed,true,'New measured bytes acknowledge activity');
+assert.equal(ui.integrityProgressUpdate(progressRecord,{...progressRecord,updated_at:progressNow},progressNow).changed,true,'A newly emitted timestamp is a real backend response, not a browser heartbeat');
+assert.equal(ui.integrityProgressUpdate(newerProgress,{...newerProgress,phase:'comparing'},progressNow).changed,true,'A genuine phase transition acknowledges activity');
 assert.equal(baselineOutcome.tone,'info');
 assert.match(baselineOutcome.title,/Prüfsummen.*erstellt/);
 assert.doesNotMatch(baselineOutcome.title,/bestanden/,'Creating a comparison baseline is not a passed content comparison');

@@ -15,6 +15,11 @@ validiert werden.
 
 ## [Unreleased]
 
+- Bei unbekanntem Prüfumfang den unruhigen Laufbalken durch einen kleinen Punkt
+  ersetzen. Er hellt nur bei einer neuen, aktuellen Rückmeldung einmal sanft auf;
+  wiederholte oder veraltete Meldungen erzeugen keinen Puls. Bei bekanntem Umfang
+  bleibt ein schmaler Prozentbalken. Reduzierte Bewegung berücksichtigen; kein
+  zusätzlicher Scan und keine Änderung der eigentlichen Integritätsprüfung.
 - UTF-8-Ausgabe der Webmeldungen korrigieren: Umlaute werden an der
   JSON-Schnittstelle genau einmal codiert. Bestätigungen, Fehlermeldungen und
   eingebettete Backend-Texte bleiben lesbar; HTML und Binärdownloads behalten

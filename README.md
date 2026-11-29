@@ -1168,9 +1168,15 @@ gehashte Dateiinhalte. Mehrere Hardlinks auf denselben Inhalt werden dabei nur
 einmal gelesen. Bei portablen Vollarchiven ist ein Prozentwert für das Lesen der
 Archivdatei möglich; er bestätigt noch keinen erfolgreichen Prüfabschluss.
 Für Dateibäume und gemeinsame Repositorys wird keine Gesamtgrösse erfunden.
+Bei unbekanntem Umfang ersetzt ein kleiner Punkt den laufenden Balken. Er hellt
+nur bei einer neuen, aktuellen Rückmeldung einmal sanft auf, nicht bei jedem
+Browserabruf. Bereits gelesene Daten und das Alter der letzten Rückmeldung
+bleiben sichtbar. Bei bekannter Archivgrösse bleibt der schmale Prozentbalken.
+Die Einstellung für reduzierte Bewegung wird berücksichtigt. Es gibt keinen
+zusätzlichen Vorabscan und keine Änderung der eigentlichen Inhaltsprüfung.
 Struktur- und Repository-Prüfungen liefern nicht in jedem Schritt laufende Zähler.
-Bleiben Messwerte länger aus, weist die Anzeige darauf hin und bewegt den Balken
-nicht künstlich weiter. Schliessen der Anzeige beendet keine Prüfung.
+Bleiben Messwerte länger aus, weist die Anzeige darauf hin; der Punkt ruht und
+ein vorhandener Balken wird ausgeblendet. Schliessen der Anzeige beendet keine Prüfung.
 
 Nach Abschluss steht das Ergebnis oberhalb des technischen Protokolls:
 

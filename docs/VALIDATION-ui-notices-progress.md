@@ -2,6 +2,7 @@
 
 Stand: 29.11.2026, unveröffentlichte Änderungen auf `develop`, Basis `1953a39`.
 Diese Arbeit verändert weder Versionsnummer noch Updatekanäle.
+Ergänzung zur ruhigen Aktivitätsanzeige auf Basis des geprüften Commits `dca2d2e`.
 
 ## Korrekturen
 
@@ -27,6 +28,14 @@ erfolgen etwa alle fünf Sekunden bei Arbeit sowie bei Phasenwechseln.
 Nur die bekannte Grösse eines portablen Vollarchivs liefert einen Prozentwert
 für das Lesen. 100 Prozent gelesen bedeutet noch keinen bestandenen Vergleich.
 Native Dateibäume und Repositorys erhalten keinen erfundenen Gesamtumfang.
+Bei unbekanntem Umfang steht statt eines unbestimmten Laufbalkens ein kleiner
+Punkt neben der Phase. Eine neue, höchstens 30 Sekunden alte Rückmeldung löst
+einen einzigen sanften Puls von 1,8 Sekunden aus. Gleichbleibende Browserabrufe,
+alte oder rückwärts laufende Messwerte erzeugen keinen Puls. Pro Aufgabe bleiben
+die zuletzt akzeptierten Zähler erhalten. Bei ausgeblendeter Ansicht, fehlenden
+neuen Meldungen, Verbindungsfehlern und reduzierter Bewegung gibt es keine
+fortlaufende Animation. Bekannte Archivgrössen behalten einen schmalen echten
+Prozentbalken. Backend und Leseumfang bleiben unverändert; kein Vorabscan.
 Struktur-/Repository-Prüfungen liefern nicht kontinuierlich Messwerte. Bei alten
 Messwerten wird der Balken ausgeblendet; das Programm behauptet keine Aktivität,
 die es nicht belegen kann. Bestehende laufende Prüfungen ohne Messwerte bleiben
@@ -57,6 +66,20 @@ Sicherheitsprüfungen werden durch die Fortschrittsanzeige nicht verändert.
 ## Noch kein Nachweis
 
 Kein Einspielen auf dem produktiven LoxBerry und kein Zugriff auf das tatsächliche
-USB-Backup. Die vollständige Linux-/CIFS-Pipeline auf GitHub wurde für diese
-lokalen Änderungen noch nicht gestartet. Ein erfolgreicher Inhaltsvergleich
-ersetzt weiterhin keinen System-Restore-Test.
+USB-Backup. Ein erfolgreicher Inhaltsvergleich ersetzt weiterhin keinen
+System-Restore-Test.
+
+## GitHub-Nachweis des Ausgangsstands und ergänzende UI-Prüfung
+
+Der ursprüngliche Stand `dca2d2e` hat die vollständige Linux-/CIFS-, Browser- und
+Paketpipeline bestanden: [GitHub-Lauf 46211756930](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/46211756930).
+
+Für die anschliessende reine Anzeigeänderung wurden lokal 77 ausgewählte
+Python-Fälle ohne Fehler oder Skips sowie die Node-Regressionsfälle geprüft.
+Die fokussierten Browserfälle prüfen Desktop und Mobilgerät: einmaliger Puls nur
+bei neuer Rückmeldung, kein erneuter Puls bei gleicher oder verspäteter Meldung,
+statischer Punkt ohne Messwerte, echte Prozentanzeige bei bekannter Grösse,
+Verbindungsfehler, Schliessen/Wiederöffnen, Aufgabenwechsel und reduzierte Bewegung.
+Der separate GitHub-Lauf des neuen Commits ist der massgebliche Nachweis für
+dessen vollständige Linux-Regressionsprüfung; der ältere Lauf gilt nur für den
+Ausgangsstand. Keine Veröffentlichung oder Änderung der Updatekanäle.

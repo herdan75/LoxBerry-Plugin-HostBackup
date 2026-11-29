@@ -337,7 +337,7 @@ const server=http.createServer(async(req,res)=>{
       statusCount++;
       if(integrityFixture) {
         const requested=url.searchParams.get('task');
-        const reply=requested===integrityTask?structuredClone(integrityFixture):{state:'finished',phase:'complete',now:100,mtime:100,content_b64:''};
+        const reply=requested===(integrityFixture.fixture_task||integrityTask)?structuredClone(integrityFixture):{state:'finished',phase:'complete',now:100,mtime:100,content_b64:''};
         if(reply.delay)await new Promise(resolve=>setTimeout(resolve,reply.delay));
         if(reply.httpError)return json(res,{error:'Fixture status unavailable'},500);
         return json(res,reply);
@@ -424,32 +424,84 @@ async function checkIntegrityProgress(browser,base) {
   try {
     for(const [view,width,height] of [['desktop',1440,1100],['mobile',390,844]]) {
       set();
+      let activeIntegrityTask=integrityTask;
       const page=await browser.newPage({viewport:{width,height}});page.on('pageerror',error=>errors.push(error.message));
+      await page.addInitScript(()=>{window.integrityPulseStarts=0;document.addEventListener('animationstart',event=>{if(event.target.id==='integrity-activity-dot')window.integrityPulseStarts++;},true);});
       const refresh=async()=>{await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));};
+      const poll=async()=>{const reply=page.waitForResponse(response=>response.url().includes('action=task-status')&&response.url().includes(activeIntegrityTask));await refresh();await reply;await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));};
+      const pulseCount=()=>page.evaluate(()=>window.integrityPulseStarts);
+      const waitPulseEnd=()=>page.waitForFunction(()=>document.getElementById('integrity-activity-dot').getAnimations().every(animation=>animation.playState!=='running'));
       try {
         await page.goto(base);await configurationControls(page);
         await page.locator('#task-history').evaluate((node,id)=>{node.add(new Option(id,id));node.value=id;node.dispatchEvent(new Event('change',{bubbles:true}));},integrityTask);
         await page.waitForFunction(()=>document.getElementById('integrity-progress').getAttribute('value')==='50');
-        const panel=page.locator('#integrity-progress-panel'),bar=page.locator('#integrity-progress'),result=page.locator('#integrity-result');
+        const panel=page.locator('#integrity-progress-panel'),bar=page.locator('#integrity-progress'),result=page.locator('#integrity-result'),dot=page.locator('#integrity-activity-dot');
         assert.equal(await panel.evaluate(node=>!!node.closest('#task-monitor-content')),true);
         assert.match(await panel.innerText(),/50 % der Archivdatei gelesen/);
+        assert.equal(await bar.isVisible(),true,'Known archive size retains a measured progress bar');
+        assert.equal(await dot.isVisible(),false,'Known archive percentage does not also show an activity dot');
         assert.equal(await result.isVisible(),false);
         await page.locator('[name="backup_root"]').fill('/draft/keep-progress');
         const postsBefore=postCount;
         await page.locator('#task-monitor-toggle').click();await refresh();
         assert.equal(await page.locator('#task-monitor-content').isVisible(),false,'Polling never reopens a closed live status');
         await page.locator('#task-monitor-toggle').click();
+        await panel.evaluate(node=>node.scrollIntoView({block:'center'}));
         await panel.screenshot({path:path.join(temp,'integrity-progress-'+view+'.png')});
         assert.ok((await panel.boundingBox()).width<=width,'Progress fits the mobile viewport');
-        set({}, {bytes_total:null,bytes_read:150,entries_checked:4,files_checked:3});await refresh();
+        set({now:101}, {updated_at:101,bytes_total:null,bytes_read:150,entries_checked:4,files_checked:3});await poll();
         await page.waitForFunction(()=>document.getElementById('integrity-progress-detail').textContent.includes('3 Dateiinhalte'));
         assert.equal(await bar.getAttribute('value'),null,'Unknown total never invents a percentage');
-        set({now:180}, {bytes_total:null});await refresh();
+        assert.equal(await bar.isVisible(),false,'An unknown total has no wide indeterminate progress bar');
+        assert.equal(await dot.isVisible(),true);assert.equal(await dot.getAttribute('aria-hidden'),'true');
+        await page.waitForFunction(()=>window.integrityPulseStarts===1);
+        const activityStyle=await dot.evaluate(node=>{const style=getComputedStyle(node),rect=node.getBoundingClientRect();return {width:rect.width,height:rect.height,duration:style.animationDuration,iterations:style.animationIterationCount};});
+        assert.ok(activityStyle.width>=4&&activityStyle.width<=12&&Math.abs(activityStyle.width-activityStyle.height)<1,'Unknown progress uses a small circular indicator: '+JSON.stringify(activityStyle));
+        assert.equal(activityStyle.duration,'1.8s');assert.equal(activityStyle.iterations,'1','A measured update pulses only once');
+        await panel.evaluate(node=>node.scrollIntoView({block:'center'}));
+        await panel.screenshot({path:path.join(temp,'integrity-activity-'+view+'.png')});
+        await waitPulseEnd();const firstPulseCount=await pulseCount();await poll();
+        assert.equal(await pulseCount(),firstPulseCount,'Polling the same measurement after its pulse ended must not animate again');
+        assert.equal(await dot.evaluate(node=>getComputedStyle(node).animationName),'none');
+        set({now:102}, {updated_at:102,bytes_total:null,bytes_read:200,entries_checked:5,files_checked:4});await poll();
+        await page.waitForFunction(count=>window.integrityPulseStarts===count+1,firstPulseCount);
+        assert.match(await panel.innerText(),/4 Dateiinhalte vollständig gelesen/);
+        const secondPulseCount=await pulseCount();
+        set({now:103}, {updated_at:101,bytes_total:null,bytes_read:150,entries_checked:4,files_checked:3});await poll();
+        assert.match(await panel.innerText(),/4 Dateiinhalte vollständig gelesen/,'An out-of-order record must not move the measured counters backwards');
+        assert.equal(await pulseCount(),secondPulseCount,'An old record is not a new activity signal');
+        set({now:182}, {updated_at:102,bytes_total:null,bytes_read:200,entries_checked:5,files_checked:4});await poll();
         await page.waitForFunction(()=>document.getElementById('integrity-progress-age').textContent.includes('80 Sekunden'));
         assert.equal(await bar.isVisible(),false,'Stale readings do not keep an activity animation running');
-        set({}, {phase:'comparing',bytes_read:100});await refresh();
+        assert.equal(await dot.isVisible(),true);assert.equal(await dot.evaluate(node=>getComputedStyle(node).animationName),'none','A stale measurement leaves only a static dot');
+        assert.equal(await pulseCount(),secondPulseCount);
+        set({now:183}, {phase:'comparing',updated_at:183,bytes_total:null,bytes_read:200,entries_checked:5,files_checked:4});await poll();
         await page.waitForFunction(()=>document.getElementById('integrity-progress-title').textContent.includes('auswerten'));
         assert.equal(await bar.getAttribute('value'),null,'All bytes read is not successful verification');
+        assert.equal(await bar.isVisible(),false);assert.equal(await dot.isVisible(),true);
+        await page.waitForFunction(count=>window.integrityPulseStarts===count+1,secondPulseCount);
+        const comparingPulseCount=await pulseCount();
+        await page.locator('#task-monitor-toggle').click();await poll();
+        assert.equal(await dot.isVisible(),false);assert.equal(await dot.evaluate(node=>getComputedStyle(node).animationName),'none','Closing live status immediately stops the pulse');
+        assert.equal(await pulseCount(),comparingPulseCount,'A hidden live panel must not replay a measurement');
+        set({now:184}, {phase:'comparing',updated_at:184,bytes_total:null,bytes_read:200,entries_checked:6,files_checked:4});await poll();
+        assert.equal(await dot.evaluate(node=>getComputedStyle(node).animationName),'none','Even a new measured record must not animate inside a closed live panel');
+        assert.equal(await pulseCount(),comparingPulseCount);
+        await page.locator('#task-monitor-toggle').click();await poll();
+        assert.equal(await dot.isVisible(),true);assert.equal(await pulseCount(),comparingPulseCount,'Reopening the same measurement must not restart its pulse');
+        set({now:185}, {phase:'comparing',updated_at:185,bytes_total:null,bytes_read:200,entries_checked:7,files_checked:4});await poll();
+        await page.waitForFunction(count=>window.integrityPulseStarts===count+1,comparingPulseCount);
+        const beforeNetworkError=await pulseCount();
+        set({httpError:true});await poll();
+        await page.waitForFunction(()=>document.getElementById('task-heartbeat').textContent.includes('momentan nicht erreichbar'));
+        assert.equal(await dot.evaluate(node=>getComputedStyle(node).animationName),'none','A network error stops the activity animation');
+        assert.equal(await pulseCount(),beforeNetworkError);
+        await page.emulateMedia({reducedMotion:'reduce'});
+        set({now:186}, {phase:'comparing',updated_at:186,bytes_total:null,bytes_read:200,entries_checked:8,files_checked:4});await poll();
+        assert.equal(await dot.isVisible(),true);assert.equal(await dot.evaluate(node=>getComputedStyle(node).animationName),'none','Reduced-motion preference suppresses a new measured pulse');
+        assert.equal(await pulseCount(),beforeNetworkError);
+        await page.emulateMedia({reducedMotion:'no-preference'});await poll();
+        assert.equal(await pulseCount(),beforeNetworkError,'Changing the motion preference must not replay old progress');
         for(const [state,phase,title,tone] of [
           ['finished','baseline_created','Vergleichsbasis gespeichert','info'],
           ['finished','verified','Integritätsprüfung bestanden','ok'],
@@ -459,6 +511,7 @@ async function checkIntegrityProgress(browser,base) {
           set({state,phase});await refresh();
           await page.waitForFunction(value=>document.getElementById('integrity-result-title').textContent.includes(value),title);
           assert.equal(await panel.isVisible(),false);assert.equal(await result.isVisible(),true);
+          assert.equal(await dot.isVisible(),false);assert.equal(await dot.evaluate(node=>getComputedStyle(node).animationName),'none','A terminal outcome has no remaining activity animation');
           assert.ok((await result.getAttribute('class')).split(' ').includes(tone));
           if(phase==='baseline_created') {
             assert.doesNotMatch(await result.innerText(),/Prüfung bestanden/);
@@ -466,19 +519,23 @@ async function checkIntegrityProgress(browser,base) {
             await result.screenshot({path:path.join(temp,'integrity-baseline-'+view+'.png')});
           }
         }
-        set({content_b64:Buffer.from('old worker without progress records').toString('base64')});await refresh();
+        activeIntegrityTask='verify-legacy-'+view+'-fixture.log';
+        set({fixture_task:activeIntegrityTask,content_b64:Buffer.from('old worker without progress records').toString('base64')});
+        await page.locator('#task-history').evaluate((node,id)=>{node.add(new Option(id,id));node.value=id;node.dispatchEvent(new Event('change',{bubbles:true}));},activeIntegrityTask);
         await page.waitForFunction(()=>document.getElementById('integrity-progress-detail').textContent.includes('noch keine Fortschrittsdaten'));
         assert.equal(await result.isVisible(),false);assert.equal(await bar.isVisible(),false);
-        set({delay:500,httpError:true});
-        const pending=page.waitForRequest(request=>request.url().includes('action=task-status')&&request.url().includes(integrityTask));
+        assert.equal(await dot.isVisible(),true);assert.equal(await dot.evaluate(node=>getComputedStyle(node).animationName),'none','Missing measurements show a static indicator, not invented activity');
+        set({fixture_task:activeIntegrityTask,delay:500,httpError:true});
+        const pending=page.waitForRequest(request=>request.url().includes('action=task-status')&&request.url().includes(activeIntegrityTask));
         await refresh();await pending;
         await page.locator('#task-history').selectOption(task);await page.waitForTimeout(650);await refresh();
         await page.waitForFunction(()=>document.getElementById('task-state').textContent.includes('Backup abgeschlossen'));
         assert.equal(await panel.isVisible(),false);assert.equal(await result.isVisible(),false);
+        assert.equal(await dot.isVisible(),false);assert.equal(await dot.evaluate(node=>getComputedStyle(node).animationName),'none','Switching to another task clears integrity activity');
         assert.doesNotMatch(await page.locator('#task-heartbeat').innerText(),/momentan nicht erreichbar/,'Old request failure cannot overwrite selected task');
         assert.equal(await page.locator('[name="backup_root"]').inputValue(),'/draft/keep-progress');
         assert.equal(postCount,postsBefore,'Status inspection never submits actions');
-        receipts.push(view+': live-status integrity progress uses real counters/exact archive percentages only, handles stale/unknown readings and task switches, distinguishes baseline/success/changes/failure, remains closable and preserves drafts');
+        receipts.push(view+': live-status integrity progress keeps measured archive percentages; unknown totals use a small static dot with one brief pulse only per fresh monotonic measurement; repeated/stale/missing/hidden/error/reduced-motion states do not animate; outcomes, task switches, closing and drafts remain correct');
       } finally {await page.close();}
     }
   } finally {integrityFixture=null;taskFinished=previousFinished;}

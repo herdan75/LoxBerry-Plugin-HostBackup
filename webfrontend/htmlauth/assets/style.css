@@ -1853,7 +1853,14 @@ a.button-link:hover {
 #hostbackup-app .integrity-result strong { font-size: 14px; line-height: 1.5; letter-spacing: normal; }
 #hostbackup-app .integrity-progress-panel p,
 #hostbackup-app .integrity-result p { font-size: 13px; font-weight: normal; line-height: 1.5; letter-spacing: normal; margin: 6px 0 0; overflow-wrap: anywhere; }
-#hostbackup-app #integrity-progress { display: block; width: 100%; height: 16px; margin-top: 10px; accent-color: #167393; }
+#hostbackup-app .integrity-progress-heading { display: flex; align-items: baseline; gap: 8px; }
+#hostbackup-app #integrity-activity-dot { display: inline-block; flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: #527e90; opacity: .45; }
+#hostbackup-app #integrity-activity-dot.is-pulsing { animation: hostbackup-integrity-pulse 1.8s ease-in-out 1; }
+@keyframes hostbackup-integrity-pulse { 0%, 100% { opacity: .45; } 50% { opacity: .95; } }
+@media (prefers-reduced-motion: reduce) {
+  #hostbackup-app #integrity-activity-dot.is-pulsing { animation: none; }
+}
+#hostbackup-app #integrity-progress { display: block; width: 100%; height: 8px; margin-top: 10px; accent-color: #167393; }
 
 #hostbackup-app pre.terminal {
   background: #111820;

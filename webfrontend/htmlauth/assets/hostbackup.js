@@ -105,6 +105,16 @@
     }
     return null;
   }
+  function integrityProgressUpdate(previous, candidate, now) {
+    var fields = ['updated_at','phase','entries_checked','files_checked','bytes_read','bytes_total'];
+    var phases = {structure:0,reading:1,repository:1,comparing:2};
+    var backwards = previous && candidate && (candidate.updated_at < previous.updated_at ||
+      candidate.entries_checked < previous.entries_checked || candidate.files_checked < previous.files_checked ||
+      candidate.bytes_read < previous.bytes_read || phases[candidate.phase] < phases[previous.phase]);
+    var changed = !!candidate && !backwards && (!previous || fields.some(function (key) { return previous[key] !== candidate[key]; }));
+    var progress = changed ? candidate : previous || null;
+    return { progress: progress, changed: changed, fresh: !!progress && now >= progress.updated_at && now - progress.updated_at <= 30 };
+  }
   function integrityOutcome(state, phase) {
     if (state === 'finished') {
       if (phase === 'baseline_created') return { tone: 'info', title: 'Prüfsummen erfolgreich erstellt – Vergleichsbasis gespeichert', text: 'Die Dateien wurden gelesen und ihre Prüfsummen gespeichert. Es gab noch keinen früheren Vergleichsstand. Eine erneute Prüfung vergleicht die Dateien mit dieser Basis; ein Restore-Test wurde nicht durchgeführt.' };
@@ -184,7 +194,7 @@
     var allSourcesNotice = 'Alle eingebundenen Quellen: Auch Netzfreigaben werden mitgesichert. Fuer einen begrenzten Umfang lokale Laufwerke waehlen und Netzfreigaben einzeln aktivieren.';
     return (notices || []).filter(function (notice) { return notice !== legacyNotice && notice !== allSourcesNotice; }).concat(errors || []);
   }
-  var core = { normalizeLogForDisplay: normalizeLogForDisplay, controlState: controlState, validStopTargetName: validStopTargetName, validStopTargetValue: validStopTargetValue, stopTargetSelection: stopTargetSelection, validateSettings: validateSettings, updateDirty: updateDirty, logViewport: logViewport, phaseLabel: phaseLabel, integrityProgress: integrityProgress, integrityOutcome: integrityOutcome, containerIssueMessages: containerIssueMessages, metadataLabel: metadataLabel, backupModeLabel: backupModeLabel, advancedMetadata: advancedMetadata, sourceSelection: sourceSelection, sourceIncluded: sourceIncluded, sourceDisplayGroup: sourceDisplayGroup, sourceNotices: sourceNotices };
+  var core = { normalizeLogForDisplay: normalizeLogForDisplay, controlState: controlState, validStopTargetName: validStopTargetName, validStopTargetValue: validStopTargetValue, stopTargetSelection: stopTargetSelection, validateSettings: validateSettings, updateDirty: updateDirty, logViewport: logViewport, phaseLabel: phaseLabel, integrityProgress: integrityProgress, integrityProgressUpdate: integrityProgressUpdate, integrityOutcome: integrityOutcome, containerIssueMessages: containerIssueMessages, metadataLabel: metadataLabel, backupModeLabel: backupModeLabel, advancedMetadata: advancedMetadata, sourceSelection: sourceSelection, sourceIncluded: sourceIncluded, sourceDisplayGroup: sourceDisplayGroup, sourceNotices: sourceNotices };
   if (typeof module !== 'undefined' && module.exports) module.exports = core;
   if (!root.document) return;
   var document = root.document;
@@ -192,6 +202,7 @@
   if (!app || !root.fetch || !root.FormData) return; // Native forms remain usable.
   var initial = {}, changed = {}, pendingDraft = app.dataset.pendingSettings === '1';
   var currentTask = (document.getElementById('task-monitor') || {}).dataset.activeTask || '';
+  var integrityRecords = new Map(), reducedMotion = root.matchMedia ? root.matchMedia('(prefers-reduced-motion: reduce)') : null;
   var userSelectedTask = false, taskInFlight = false, overviewInFlight = false, followLog = true, finalTask = '';
   var overviewEpoch = 0, overviewRefreshPending = false;
   var csrfRefresh = null, busyForms = new WeakSet(), busyCount = 0, pendingImport = false, intentionalNavigation = false;
@@ -347,6 +358,7 @@
     if (!content) return;
     var hadFocus = content.contains(document.activeElement), toggle = viewToggle(id);
     content.hidden = !visible;
+    if (id === 'task-monitor' && !visible) stopIntegrityPulse();
     if (toggle) {
       toggle.setAttribute('aria-expanded', visible ? 'true' : 'false');
       if (id === 'task-monitor') toggle.textContent = visible ? 'Live-Status ausblenden' : 'Live-Status anzeigen';
@@ -771,6 +783,7 @@
     if (explicit) { userSelectedTask = true; setView('task-monitor', true, true); }
     if (task === currentTask) return;
     currentTask = task; finalTask = ''; followLog = true; byId('task-log').textContent = 'Log wird geladen...';
+    stopIntegrityPulse();
     byId('integrity-progress-panel').hidden = true; byId('integrity-result').hidden = true;
     renderContainerIssues([]);
     syncActiveTaskLinks(app);
@@ -819,12 +832,17 @@
     } catch (error) { if (!byId('overview-values').querySelector('strong')) byId('overview-values').textContent = 'Übersicht momentan nicht erreichbar. Sie wird erneut geladen.'; }
     finally { overviewInFlight = false; if (overviewRefreshPending) { overviewRefreshPending = false; overview(); } }
   }
+  function stopIntegrityPulse() {
+    var dot = byId('integrity-activity-dot'); if (dot) dot.classList.remove('is-pulsing');
+  }
   function renderIntegrityStatus(task, state, phase, content, now) {
     var panel = byId('integrity-progress-panel'), result = byId('integrity-result'), bar = byId('integrity-progress');
+    var dot = byId('integrity-activity-dot');
     bar.removeAttribute('value'); bar.hidden = true;
-    if (!task.startsWith('verify-')) { panel.hidden = true; result.hidden = true; return; }
+    if (!task.startsWith('verify-')) { stopIntegrityPulse(); panel.hidden = true; result.hidden = true; return; }
     var outcome = integrityOutcome(state, phase);
     if (outcome) {
+      stopIntegrityPulse();
       panel.hidden = true;
       result.className = 'notice integrity-result ' + outcome.tone;
       if (byId('integrity-result-title').textContent !== outcome.title) byId('integrity-result-title').textContent = outcome.title;
@@ -836,17 +854,21 @@
     }
     result.hidden = true;
     panel.hidden = false;
-    var progress = integrityProgress(content, now), detail = byId('integrity-progress-detail'), age = byId('integrity-progress-age');
+    var update = integrityProgressUpdate(integrityRecords.get(task), integrityProgress(content, now), now);
+    var progress = update.progress, detail = byId('integrity-progress-detail'), age = byId('integrity-progress-age');
+    if (progress) integrityRecords.set(task, progress);
+    dot.hidden = false;
     byId('integrity-progress-title').textContent = progress ? ({structure:'Backup-Struktur prüfen',reading:'Dateiinhalte lesen und Prüfsummen berechnen',comparing:'Prüfsummen auswerten und Ergebnis speichern',repository:'Gemeinsames Repository prüfen'}[progress.phase]) : 'Integritätsprüfung läuft';
     if (!progress) {
+      stopIntegrityPulse();
       detail.textContent = 'Für diesen Lauf sind noch keine Fortschrittsdaten verfügbar. Es wird kein Prozentwert geschätzt.';
       age.textContent = 'Der Vorgang kann auch ohne neue Protokollzeile weiterarbeiten.';
       return;
     }
-    var seconds = Math.max(0, Math.floor(now - progress.updated_at)), stale = seconds > 30;
-    bar.hidden = stale;
+    var seconds = Math.max(0, Math.floor(now - progress.updated_at)), stale = !update.fresh;
     var counts = progress.files_checked.toLocaleString('de-CH') + ' Dateiinhalte vollständig gelesen · ' + byteLabel(progress.bytes_read) + ' gelesen';
     if (progress.phase === 'reading' && progress.bytes_total > 0) {
+      stopIntegrityPulse(); dot.hidden = true; bar.hidden = stale;
       var percent = Math.min(100, Math.floor(progress.bytes_read / progress.bytes_total * 100));
       bar.value = percent;
       detail.textContent = percent + ' % der Archivdatei gelesen (' + byteLabel(progress.bytes_read) + ' von ' + byteLabel(progress.bytes_total) + '). Der Prüfabschluss folgt danach.';
@@ -854,6 +876,13 @@
       detail.textContent = counts + (progress.phase === 'reading' ? '. Gesamtumfang nicht vorab ermittelt; kein Prozentwert.' : '. Das Ergebnis steht erst nach Abschluss fest.');
     } else {
       detail.textContent = progress.phase === 'repository' ? 'Diese Prüfung liefert keine laufenden Bytezähler. Es wird kein Prozentwert geschätzt.' : 'Manifest, Sicherungsformat und enthaltene Dateien werden kontrolliert. Danach folgt die Inhaltsprüfung.';
+    }
+    if (!dot.hidden) {
+      if (stale || document.hidden || byId('task-monitor-content').hidden || (reducedMotion && reducedMotion.matches)) stopIntegrityPulse();
+      else if (update.changed) {
+        // One gentle acknowledgement of a new measured record, never a timer heartbeat.
+        stopIntegrityPulse(); void dot.offsetWidth; dot.classList.add('is-pulsing');
+      }
     }
     age.textContent = stale ? 'Seit ' + seconds + ' Sekunden keine neue Fortschrittsmeldung. Das kann bei langen Lese- oder Prüfschritten vorkommen; eine fortlaufende Verarbeitung ist damit nicht bestätigt.' : 'Letzte Fortschrittsmeldung vor ' + seconds + ' Sekunden. Die Anzeige basiert auf tatsächlichen Arbeitsschritten.';
   }
@@ -876,7 +905,7 @@
       byId('stop-task-form').hidden = terminal || task.indexOf('backup-') !== 0;
       byId('stop-task-form').querySelector('[name="task"]').value = task;
       if (terminal && finalTask !== task) { finalTask = task; fragment('backup-list', byId('backup-list-body')); overview(); }
-    } catch (error) { if (task !== currentTask) return; byId('task-heartbeat').textContent = 'Status momentan nicht erreichbar; der Vorgang kann weiterlaufen. Automatischer neuer Versuch folgt.'; byId('integrity-progress').hidden = true; }
+    } catch (error) { if (task !== currentTask) return; stopIntegrityPulse(); byId('task-heartbeat').textContent = 'Status momentan nicht erreichbar; der Vorgang kann weiterlaufen. Automatischer neuer Versuch folgt.'; byId('integrity-progress').hidden = true; }
     finally { taskInFlight = false; }
   }
   function setBusy(form, busy) {
@@ -1042,7 +1071,9 @@
   root.addEventListener('beforeunload', function (event) { if (!intentionalNavigation && (dirty() || busyCount || pendingImport)) { event.preventDefault(); event.returnValue = ''; } });
   root.addEventListener('pagehide', function () { if (reportDownloadUrl) URL.revokeObjectURL(reportDownloadUrl); });
   root.addEventListener('focus', function () { refreshCSRF().catch(function () {}); overview(); });
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) { refreshCSRF().catch(function () {}); overview(); pollTask(); } });
+  byId('integrity-activity-dot').addEventListener('animationend', stopIntegrityPulse);
+  if (reducedMotion && reducedMotion.addEventListener) reducedMotion.addEventListener('change', stopIntegrityPulse);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) stopIntegrityPulse(); else { refreshCSRF().catch(function () {}); overview(); pollTask(); } });
   capture(); renderDirty(); updateSchedule(); updateMetadataSelection(); enhanceTables(app); byId('stop-task-form').hidden = true;
   var repositoryPanel = byId('portable-repository-panel');
   if (repositoryPanel) { renderRepositoryStatus(); repositoryPanel.addEventListener('toggle', function () { if (this.open && !repositoryState) loadRepositoryStatus(); }); if (repositoryPanel.open) loadRepositoryStatus(); }
