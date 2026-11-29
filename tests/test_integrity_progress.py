@@ -198,6 +198,43 @@ class IntegrityProgressTests(unittest.TestCase):
         self.assertEqual(emitted[-1]["files_checked"], 1)
         self.assertEqual(emitted[-1]["entries_checked"], 1)
 
+    def test_deleting_archive_report_keeps_reference_and_progress_for_next_check(self):
+        target = self.backup("portable-full")
+        archive = target / "rootfs.tar"
+        with tarfile.open(archive, "w") as container:
+            container.add(target / "rootfs", arcname="rootfs")
+        shutil.rmtree(target / "rootfs")  # Only the archive is the fixture's payload.
+
+        def checked(*options, action="integrity"):
+            proc = self.cli("portable-full", *options, action=action)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)
+
+        self.assertEqual(checked()["status"], "baseline_created")
+        saved = checked("--report")
+        _, _, _, baseline, report = MAINT.integrity_paths(self.root, self.state, "portable-full")
+        before = {path: path.read_bytes() for path in
+                  (archive, target / "manifest.json", target / "backup-validation.json", baseline)}
+        self.assertTrue(checked("--report-token", saved["report_token"],
+                                action="delete-verification-report")["report_deleted"])
+        self.assertFalse(report.exists())
+        self.assertFalse(checked("--report")["report_available"])
+        self.assertEqual(before, {path: path.read_bytes() for path in before})
+
+        comparison = self.cli("portable-full", "--progress")
+        self.assertEqual(comparison.returncode, 0, comparison.stderr)
+        compared = json.loads(comparison.stdout)
+        self.assertEqual(compared["status"], "verified")
+        self.assertEqual(compared["baseline_at"], saved["baseline_at"])
+        self.assertTrue(any(r["bytes_read"] == r["bytes_total"] == archive.stat().st_size
+                            for r in records(io.StringIO(comparison.stderr))))
+        # After a second deletion, an altered payload still fails comparison.
+        checked("--report-token", checked("--report")["report_token"], action="delete-verification-report")
+        with archive.open("ab") as stream:
+            stream.write(b"changed after reference was created")
+        self.assertEqual(checked()["status"], "changed")
+        self.assertEqual(baseline.read_bytes(), before[baseline])
+
     def test_read_failure_remains_failure_and_does_not_replace_existing_evidence(self):
         target = self.backup("unreadable")
         MAINT.integrity(self.root, self.state, "unreadable")

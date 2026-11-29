@@ -1223,14 +1223,18 @@ Backup am eingestellten Ziel reicht; seine Daten müssen dafür nicht geändert 
    erst die Vergleichsbasis angelegt, dieselbe Sicherung nochmals prüfen: Dieser
    Lauf vergleicht ihren Inhalt mit der gespeicherten Basis.
 
-**Prüfbericht schliessen oder löschen?** Das Schliessen blendet nur die Ansicht
-aus. Einen gespeicherten Bericht oder die Vergleichsbasis einzeln zu löschen ist
-in der Oberfläche nicht vorgesehen. Speichert eine erneute Prüfung desselben
-Backups einen neuen Bericht, ersetzt er den bisherigen. **Backups → Löschen** nur
-verwenden, wenn die Sicherung selbst nicht mehr benötigt wird: Zusammen mit dem
-Backup werden seine Prüfbasis, sein Prüfbericht und persönliche Restore-Testeinträge
-bereinigt. Ein Bereinigungsfehler wird als Warnung gemeldet. Fehlerhinweise
-zurücksetzen oder Logs bereinigen löscht diese Prüfdaten nicht.
+**Nur den Prüfbericht löschen (Entwicklungsstand):** Öffne **Prüfbericht anzeigen**
+im Live-Status oder **Backups → Prüfen und schützen → Prüfbericht**. Wähle im
+geöffneten Bericht **Prüfbericht löschen**, kontrolliere die Backup-ID und bestätige.
+Damit entfernst du nur den angezeigten Bericht. **Backup, Prüfsummen-Vergleichsbasis,
+Abschlussprüfung, Protokolle und persönliche Restore-Testeinträge bleiben erhalten.**
+**Abbrechen** ändert nichts; **Schliessen** blendet nur die Ansicht aus.
+
+Bei der nächsten manuellen oder geplanten Dateiinhaltsprüfung kann ein neuer
+Bericht entstehen. Bestehende Prüfsummen werden weiterhin als Vergleichsbasis
+verwendet. Wurde der angezeigte Bericht inzwischen ersetzt, lade ihn vor dem
+Löschen erneut. **Nicht verwechseln:** **Löschen** in der Backup-Zeile betrifft
+die ganze Sicherung; für das Entfernen eines Berichts ist das nicht nötig.
 
 **Navigation im aktuellen Entwicklungsstand:** Wähle bei einer Linux-Dateisicherung
 **Dateien**, um direkt zur Dateiansicht zu springen. **Öffnen** wechselt in das

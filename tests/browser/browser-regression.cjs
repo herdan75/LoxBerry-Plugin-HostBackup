@@ -230,6 +230,7 @@ const containerIssueData=[
 let actionWiring=false,verificationMode='available',configImportSuccess=false;
 let verificationReply=null,verificationReadError=false;
 const verificationGetRequests=[];
+let deleteResponseGate=null;
 const wiredRequests=[];
 const runtimeSettingPosts=[];
 const startedTasks={backup:'backup-fixture.log','start-export':'export-fixture.log',import:'import-fixture.log','restore-backup':'restore-fixture.log','restore-files':'restore-files-fixture.log','verify-backup':'verify-fixture.log'};
@@ -289,6 +290,15 @@ const server=http.createServer(async(req,res)=>{
       if(boundary){params=new URLSearchParams();for(const part of body.split('--'+(boundary[1]||boundary[2]))){const name=part.match(/name="([^"]+)"/),split=part.indexOf('\r\n\r\n');if(name&&split>=0)params.append(name[1],part.slice(split+4).replace(/\r\n$/,''));}}
       assert.equal(params.get('csrf_token'),'fresh-'+tokenNumber);
       postActions.push(action);
+      if(action==='delete-verification-report'){
+        assert.deepEqual([...params.keys()].sort(),['action','backup_id','confirm_delete_report','csrf_token','report_token']);
+        assert.equal(params.get('action'),action);assert.equal(params.get('confirm_delete_report'),'1');
+        const id=params.get('backup_id'),revision=params.get('report_token');
+        if(verificationReply?.backup_id!==id||verificationReply?.report_token!==revision)return json(res,{ok:false,error:'Prüfbericht inzwischen geändert. Bitte erneut laden.'},409);
+        verificationReply={backup_id:id,status:'not_checked',report_available:false,content_verified:false,restore_test:verificationReply.restore_test};
+        const gate=deleteResponseGate;if(gate){gate.started();await gate.wait;}
+        return json(res,{ok:true,backup_id:id,report_token:revision,deleted:true});
+      }
       if(action==='acknowledge-failure') {
         assert.deepEqual(Array.from(params.keys()).sort(),['action','csrf_token','failure_token'],'Notice acknowledgement submits no settings or backup actions');
         const requested=params.get('failure_token');failurePosts.push(requested);
@@ -803,6 +813,91 @@ async function checkIntegrityReport(browser,base) {
       } finally {verificationReply=null;verificationReadError=false;reportDelay=0;await page.close();}
     }
   } finally {integrityFixture=null;verificationReply=null;verificationReadError=false;reportDelay=0;taskFinished=previousFinished;}
+}
+async function checkReportDeletion(browser,base){
+  const previousFinished=taskFinished;taskFinished=true;
+  const id='fixture-ok',taskId='verify-fixture.log',revision='a'.repeat(64),replacement='b'.repeat(64);
+  const report=(token,fields={})=>({backup_id:id,status:'verified',checked_at:'2026-11-29T09:00:00Z',report_available:true,
+    content_verified:true,report_token:token,restore_test:{result:'passed',tested_at:'2026-11-20',applies_to_current_manifest:true},...fields});
+  const actionOfResponse=r=>new URL(r.url()).searchParams.get('action');
+  try {
+    for(const [view,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
+      const page=await browser.newPage({viewport:{width,height}});
+      let accept=false;const prompts=[];page.on('pageerror',error=>errors.push(error.message));
+      page.on('dialog',async dialog=>{prompts.push(dialog.message());if(accept)await dialog.accept();else await dialog.dismiss();});
+      const before=postCount,result=page.locator('#operation-result'),del=page.getByRole('button',{name:'Prüfbericht löschen',exact:true});
+      const open=async live=>{
+        const button=live?page.locator('#integrity-report-form button[type="submit"]'):page.locator(backupRow+' form:has([name="action"][value="verification-report"]) button[type="submit"]');
+        if(!live)await page.locator(backupRow+' .backup-extra-actions').evaluate(node=>node.open=true);
+        const [answer]=await Promise.all([page.waitForResponse(r=>actionOfResponse(r)==='verification-report'),button.click()]);
+        await answer.finished();await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+      };
+      try {
+        integrityFixture={fixture_task:taskId,verification_backup_id:id,state:'finished',phase:'verified',now:100,mtime:100,content_b64:''};
+        verificationReply=report(revision);
+        await page.goto(base+'?fixture=verify&active_task='+taskId);await configurationControls(page);
+        await open(true);await del.waitFor({state:'visible'});
+        assert.doesNotMatch(await result.locator('pre').textContent(),/report_token/,'No transport revision in user report');
+        const download=page.waitForEvent('download');await page.locator('#verification-download').click();const file=await (await download).path();
+        assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file,'utf8')),'report_token'),false,'Downloaded JSON is not a deletion receipt');
+        const tokens=tokenNumber;
+        await del.focus();await page.keyboard.press('Enter');assert.equal(prompts.length,1);assert.match(prompts[0],/fixture-ok.*Nur der gespeicherte Prüfbericht.*Backup, Prüfsummen-Vergleichsbasis und persönliche Restore-Testeinträge bleiben erhalten/);
+        assert.equal(postCount,before);assert.equal(tokenNumber,tokens,'Cancel does not even refresh CSRF');assert.ok(await del.isVisible());
+        // Change the report on the server between rendering and confirming.
+        accept=true;verificationReply=report(replacement);await del.click();await page.waitForFunction(()=>document.querySelector('#action-feedback').textContent.includes('inzwischen geändert'));
+        assert.equal(verificationReply.report_token,replacement);assert.equal(postCount,before+1);
+        await open(false);await del.waitFor({state:'visible'});tokenDelay=250;
+        const success=page.waitForResponse(r=>actionOfResponse(r)==='delete-verification-report'&&r.ok());
+        await del.click();await del.evaluate(node=>node.dispatchEvent(new MouseEvent('click',{bubbles:true})));
+        await success;await result.getByRole('heading',{name:'Prüfbericht gelöscht'}).waitFor();tokenDelay=0;
+        assert.equal(postCount,before+2,'Double click causes exactly one deletion');assert.equal(prompts.length,3,'Only one confirmation even for repeated activation');
+        assert.equal(await del.count(),0);assert.equal(await page.locator('#verification-download').count(),0);
+        await open(true);assert.match(await result.innerText(),/Kein Prüfbericht.*gespeichert/);assert.match(await result.innerText(),/Persönlich dokumentierter Restore-Test: Erfolgreich/);
+        assert.equal(await del.count(),0);assert.equal(await page.locator('#verification-download').count(),0);
+        for(const fields of [{report_token:undefined},{report_token:'x'.repeat(64)},{report_token:'c'.repeat(64)+'\n'},{report_available:false,status:'error'},{status:'not_checked'}]){
+          verificationReply=report(revision,fields);await open(false);assert.equal(await del.count(),0,'Never offer deletion for absent/unbound/unreadable report');
+        }
+        // Close during CSRF refresh: the confirmed but abandoned selection cannot write.
+        verificationReply=report('c'.repeat(64),{status:'stale'});await open(true);tokenDelay=700;
+        const refresh=page.waitForResponse(r=>actionOfResponse(r)==='csrf-token');
+        await del.click();await page.locator('[data-close-view="operation-result"]').click();await (await refresh).finished();tokenDelay=0;
+        await page.waitForFunction(()=>!document.querySelector('#delete-verification-report')?.disabled);
+        assert.equal(postCount,before+2);assert.equal(verificationReply.status,'stale');
+        // Accept deletion from live status, but finish the reply after a newer report was opened on a row.
+        await open(true);
+        let release,received;const receivedPromise=new Promise(r=>received=r);deleteResponseGate={started:received,wait:new Promise(r=>release=r)};
+        try{
+          const response=page.waitForResponse(r=>actionOfResponse(r)==='delete-verification-report'&&r.ok());
+          await del.click();await receivedPromise;verificationReply=report('d'.repeat(64),{message:'NEUER BERICHT BLEIBT SICHTBAR'});
+          await open(false);release();await (await response).finished();
+          await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+          assert.match(await result.innerText(),/NEUER BERICHT BLEIBT SICHTBAR/);assert.ok(await del.isVisible());
+        } finally {release();deleteResponseGate=null;}
+        // Switch away from the live task while CSRF is in flight. The old
+        // confirmation must neither act on the old nor the newly selected task.
+        await open(true);tokenDelay=650;
+        const session=page.waitForResponse(r=>actionOfResponse(r)==='csrf-token');
+        await del.click();await page.locator('#task-history').selectOption(task);
+        await (await session).finished();tokenDelay=0;
+        assert.equal(await del.count(),0);assert.equal(verificationReply.report_token,'d'.repeat(64));
+        assert.equal(postCount,before+3);assert.ok(postActions.slice(-3).every(a=>a==='delete-verification-report'));
+        // A saved target change invalidates both visible controls and a read
+        // already in flight, even if the new target happens to use the same ID.
+        await open(false);await del.waitFor({state:'visible'});let releaseRead,startedRead;
+        const seen=new Promise(r=>startedRead=r);delayedNavigationRead={action:'verification-report',started:startedRead,gate:new Promise(r=>releaseRead=r)};
+        const pending=open(false);
+        try {
+          await seen;await page.route(/action=save-config/,r=>r.fulfill({json:{ok:true,message:'Testziel gespeichert.'}}),{times:1});
+          await page.locator('#backup-root-input').fill('/fixture/another-backup-target');
+          const save=page.waitForResponse(r=>actionOfResponse(r)==='save-config');await page.locator('#settings-change-popup button[type="submit"]').click();await save;
+          assert.equal(await del.count(),0);releaseRead();await pending;
+          assert.equal(await del.count(),0);assert.equal(await page.locator('#verification-download').count(),0);
+        } finally {releaseRead();delayedNavigationRead=null;await pending;}
+        receipts.push(view+': explicit report-only delete from row and live status: keyboard cancel, validated revision and fresh CSRF, no duplicate, stale/missing/unsafe responses, close-before-send and delayed-receipt races; personal restore evidence and newer reports remain visible');
+        receipts.push(view+': switching the selected live task or saving another target drops obsolete report controls and suppresses delayed reads/writes even for identical backup IDs');
+      } finally {tokenDelay=0;verificationReply=null;await page.close();}
+    }
+  } finally {integrityFixture=null;verificationReply=null;taskFinished=previousFinished;}
 }
 async function checkDockerPreflight(browser,base) {
   const previousFinished=taskFinished;taskFinished=true;
@@ -1640,7 +1735,7 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     const base='http://127.0.0.1:'+server.address().port+'/';
     const launch={headless:true};if(process.env.HOSTBACKUP_BROWSER_EXECUTABLE)launch.executablePath=process.env.HOSTBACKUP_BROWSER_EXECUTABLE;
     browser=await chromium.launch(launch);
-    if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','integrity-progress','integrity-report','list-experience','destinations'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
+    if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','integrity-progress','integrity-report','report-deletion','list-experience','destinations'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
       if(process.env.HOSTBACKUP_BROWSER_FOCUS==='actions'){await checkActionWiring(browser,base);const afterImport=await browser.newPage();await afterImport.close();}
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='destinations')await checkDestinationNavigation(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='stops')await checkStopTargets(browser,base);
@@ -1650,6 +1745,7 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='failure-acknowledgement')await checkFailureAcknowledgement(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='integrity-progress')await checkIntegrityProgress(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='integrity-report')await checkIntegrityReport(browser,base);
+      else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='report-deletion')await checkReportDeletion(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='watchdog')await checkWatchdogPreflight(browser,base);
       else await checkResultPanels(browser,base);
       assert.deepEqual(errors,[]);
@@ -2115,6 +2211,7 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     await checkFailureAcknowledgement(browser,base);
     await checkIntegrityProgress(browser,base);
     await checkIntegrityReport(browser,base);
+    await checkReportDeletion(browser,base);
     await checkListExperience(browser,base);
     await checkDestinationNavigation(browser,base);
     await checkWatchdogPreflight(browser,base);

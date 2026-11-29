@@ -42,6 +42,9 @@ case "$action" in
   acknowledge-failure)
     [ "$#" -eq 2 ] && [[ "$2" =~ ^[a-f0-9]{64}$ ]] || fail "invalid failure notice token"
     ;;
+  delete-verification-report)
+    [ "$#" -eq 3 ] && [[ "$2" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}$ && "$2" != *..* && "$3" =~ ^[a-f0-9]{64}$ ]] || fail "invalid verification report identity"
+    ;;
   stop|export-info|start-export|delete-export|delete|preflight-restore|download-export|download-log|inspect-backup|verification-report|verify-backup|recovery-sheet|maintenance-config|maintenance-run|runtime-cleanup-run)
     [ "$#" -eq 2 ] || fail "invalid arguments for $action"
     ;;

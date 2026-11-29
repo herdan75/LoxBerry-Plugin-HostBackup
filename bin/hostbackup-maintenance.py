@@ -40,6 +40,10 @@ def fail(message):
     raise ValueError(message)
 
 
+class ReportConflict(ValueError):
+    """The report selected for deletion is no longer the report on disk."""
+
+
 def now():
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
@@ -622,6 +626,16 @@ def forget_integrity(root, state, backup_id, marker):
     return {"backup_id": backup_id, "removed": [path.name for path, _ in paths]}
 
 
+def report_revision(info):
+    # Deliberately omit atime: displaying the report must not invalidate it.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns,
+            info.st_mtime_ns, info.st_nlink, info.st_mode, info.st_uid)
+
+
+def protected_for_report_delete(info):
+    return os.name != "posix" or (info.st_uid == os.geteuid() and not info.st_mode & 0o022)
+
+
 def load_integrity_report(report_path, backup_id, record):
     """Read a saved result without scanning data or creating a new baseline.
 
@@ -635,10 +649,16 @@ def load_integrity_report(report_path, backup_id, record):
             info = report_path.lstat()
         except FileNotFoundError:
             return {**unavailable, "status": "not_checked",
-                    "message": "Noch kein Bericht einer Dateiinhaltspruefung gespeichert. Die Abschlusswarnungen stehen direkt beim Backup unter 'Hinweise ansehen'. 'Dateiinhalte pruefen' erstellt ohne vorhandene Vergleichsbasis zunaechst nur diese Basis; das ist noch kein erfolgreicher Vergleich."}
+                    "message": "Für dieses Backup ist kein Prüfbericht gespeichert. 'Dateiinhalte prüfen' startet eine neue Prüfung. Eine vorhandene Vergleichsbasis bleibt erhalten. Die Abschlusswarnungen stehen beim Backup unter 'Hinweise ansehen'."}
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             fail("Expected an unlinked regular integrity report file.")
-        report = read_json(report_path)
+        raw = read_bytes(report_path)
+        if report_revision(info) != report_revision(report_path.lstat()):
+            fail("Integrity report changed while it was read.")
+        report = json.loads(raw)
+        if not isinstance(report, dict):
+            fail("Expected an integrity report object.")
+        report.pop("report_token", None)  # Never trust a token from the file.
         if report.get("backup_id") != backup_id:
             fail("Integrity report belongs to a different backup identifier.")
         status = report.get("status")
@@ -670,6 +690,7 @@ def load_integrity_report(report_path, backup_id, record):
         if "manifest_sha256" in report and (not isinstance(report["manifest_sha256"], str)
                                              or not re.fullmatch(r"[a-f0-9]{64}", report["manifest_sha256"])):
             fail("Invalid integrity report manifest hash.")
+        may_delete = protected_for_report_delete(info) and protected_for_report_delete(report_path.parent.stat())
     except (ValueError, OSError) as error:
         return {**unavailable, "status": "error",
                 "message": "Der gespeicherte Dateiinhaltsbericht konnte nicht sicher gelesen werden. Das ist kein erfolgreicher Pruefnachweis. Bestehende Sicherungen und Vergleichsbasis bleiben unveraendert; technische Details pruefen.",
@@ -677,7 +698,33 @@ def load_integrity_report(report_path, backup_id, record):
     if report.get("manifest_sha256") != record["manifest_sha256"]:
         report = {**report, "status": "stale", "content_verified": False,
                   "message": "Der gespeicherte Bericht gehoert nicht nachweislich zum aktuellen Manifeststand. Er bestaetigt die aktuellen Backup-Inhalte nicht."}
+    if may_delete:
+        # The basename already binds the configured root, target marker and ID.
+        # Also bind the CURRENT manifest and exact revision (including a new
+        # atomic write of byte-identical JSON). This is a precondition, not auth.
+        report["report_token"] = digest([report_path.name, record["manifest_sha256"],
+                                         report_revision(info), hashlib.sha256(raw).hexdigest()])
     return {**report, "report_available": True}
+
+
+def delete_verification_report(root, state, backup_id, token):
+    """Remove only the displayed result under the shell's exclusive backup lock."""
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+        fail("Ungültige Prüfbericht-Kennung.")
+    # Do not use forget_integrity: that is post-backup-deletion cleanup, which
+    # intentionally also removes the baseline and the manual restore history.
+    _, record, _, _, path = integrity_paths(root, state, backup_id)
+    try:
+        before = path.lstat()
+        result = load_integrity_report(path, backup_id, record)
+        if result.get("report_error"):
+            fail("Der Prüfbericht ist nicht sicher lesbar und wurde nicht gelöscht.")
+        if result.get("report_token") != token or report_revision(before) != report_revision(path.lstat()):
+            raise ReportConflict("Der Prüfbericht hat sich geändert. Bitte erneut anzeigen; es wurde nichts gelöscht.")
+        path.unlink()
+    except FileNotFoundError as error:
+        raise ReportConflict("Der angezeigte Prüfbericht ist nicht mehr vorhanden.") from error
+    return {"ok": True, "backup_id": backup_id, "report_deleted": True}
 
 
 def integrity(root, state, backup_id, report_only=False, record_only=False, progress=None):
@@ -1144,7 +1191,7 @@ def diagnostics(root, state, config, version, task=None, output=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("storage", "integrity", "integrity-due", "repository-check", "repository-forget", "record-restore-test", "forget-integrity", "delete-check", "pins", "protect", "retention", "cleanup-runtime", "diagnostics"))
+    parser.add_argument("action", choices=("storage", "integrity", "integrity-due", "repository-check", "repository-forget", "record-restore-test", "forget-integrity", "delete-verification-report", "delete-check", "pins", "protect", "retention", "cleanup-runtime", "diagnostics"))
     parser.add_argument("root", nargs="?")
     parser.add_argument("backup_id", nargs="?")
     parser.add_argument("value", nargs="?", choices=("true", "false"))
@@ -1159,6 +1206,7 @@ def main():
     parser.add_argument("--apply")
     parser.add_argument("--caller-pid", type=int)
     parser.add_argument("--marker")
+    parser.add_argument("--report-token")
     parser.add_argument("--result", choices=("passed", "failed"))
     parser.add_argument("--tested-at")
     parser.add_argument("--note", default="")
@@ -1169,7 +1217,7 @@ def main():
     root = real_dir(args.root) if args.root else None
     if args.action not in ("cleanup-runtime", "diagnostics") and root is None:
         parser.error("root is required")
-    if args.action in ("integrity", "repository-check", "repository-forget", "protect", "record-restore-test", "forget-integrity", "delete-check") and not args.backup_id:
+    if args.action in ("integrity", "repository-check", "repository-forget", "protect", "record-restore-test", "forget-integrity", "delete-verification-report", "delete-check") and not args.backup_id:
         parser.error("backup_id is required")
     if args.action == "storage":
         result = storage(root, args.state)
@@ -1188,6 +1236,8 @@ def main():
         result = record_restore_test(root, args.state, args.backup_id, args.result, args.tested_at, args.note)
     elif args.action == "forget-integrity":
         result = forget_integrity(root, args.state, args.backup_id, args.marker)
+    elif args.action == "delete-verification-report":
+        result = delete_verification_report(root, args.state, args.backup_id, args.report_token)
     elif args.action == "delete-check":
         result = delete_check(root, args.state, args.backup_id)
     elif args.action == "protect":
@@ -1207,6 +1257,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except ReportConflict as error:
+        print(f"HostBackup maintenance: {error}", file=sys.stderr)
+        sys.exit(19)
     except (ValueError, OSError, sqlite3.Error) as error:
         print(f"HostBackup maintenance: {error}", file=sys.stderr)
         sys.exit(1)

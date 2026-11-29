@@ -15,6 +15,10 @@ validiert werden.
 
 ## [Unreleased]
 
+- Im geöffneten Prüfbericht lässt sich nach Rückfrage nur dieser Bericht
+  löschen. Backup, Vergleichsbasis, Abschlussprüfung und persönliche
+  Restore-Testeinträge bleiben erhalten. Eine inzwischen neuere Berichtsversion
+  wird nicht durch einen alten Löschdialog entfernt.
 - Nach einem Klick auf Dateien, Restore oder eine Prüfung direkt die gewünschte
   Ansicht zeigen, auch wenn die Backup-Liste noch lädt. Beim Schliessen
   möglichst zum auslösenden Button zurückkehren; verspätete Antworten und

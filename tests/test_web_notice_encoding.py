@@ -60,6 +60,11 @@ BEGIN {
         $action = 'target-info' if $action eq 'target-notice';
         $action = 'list' if $action eq 'backup-list';
         if (length($action) && $command =~ /\Asudo -n '[^']+' '\Q$action\E'(?: |$)/) {
+            if ($action eq 'delete-verification-report') {
+                die 'Delete-report backend called by a rejected request' if $ENV{NOTICE_NO_REPORT_DELETE};
+                die 'Unexpected delete-report backend arguments'
+                    unless $command =~ /'delete-verification-report' 'fixture' '[a-f0-9]{64}' 2>&1\z/;
+            }
             $? = int($ENV{NOTICE_BACKEND_STATUS} || 0) << 8;
             return pack('H*', $ENV{NOTICE_BACKEND_HEX});
         }
@@ -145,6 +150,48 @@ class WebNoticeEncodingTests(unittest.TestCase):
         self.assertIn(b"409 Conflict", headers)
         self.assertIs(result["ok"], False)
         self.assertEqual(result["error"], "Der Fehlerhinweis hat sich geändert. Bitte die aktuelle Meldung prüfen.")
+
+    def test_report_deletion_requires_authenticated_confirmed_csrf_post_and_valid_identity(self):
+        base = {"action": "delete-verification-report", "backup_id": "fixture",
+                "report_token": "a"*64, "confirm_delete_report": "1"}
+        for method, fields, env, expected in (
+            ("GET", {}, {}, 405), ("POST", {}, {"REMOTE_USER": ""}, 403),
+            ("POST", {}, {"HTTP_X_CSRF_TOKEN": "bad"}, 403),
+            ("POST", {}, {"HTTP_ORIGIN": "https://other.invalid"}, 403),
+            ("POST", {"confirm_delete_report": ""}, {}, 400),
+            ("POST", {"report_token": "a"*64+"\n"}, {}, 400),
+            ("POST", {"report_token": "A"*64}, {}, 400),
+            ("POST", {"backup_id": "../fixture"}, {}, 400),
+            ("POST", {"backup_id": "a"*256}, {}, 400),
+            ("POST", {"backup_id": "b..c"}, {}, 400),
+        ):
+            with self.subTest(method=method, fields=fields, env=env):
+                headers, reply = self.json_request(dict(base, **fields), method=method,
+                    environment={"NOTICE_NO_REPORT_DELETE": "1", **env})
+                self.assertIn(str(expected).encode(), headers)
+                self.assertIs(reply["ok"], False)
+
+    def test_report_deletion_conflict_and_malformed_receipts_never_confirm_success(self):
+        request = {"action": "delete-verification-report", "backup_id": "fixture",
+                   "report_token": "a"*64, "confirm_delete_report": "1"}
+        success = {"ok": True, "backup_id": "fixture", "report_deleted": True}
+        for status, receipt, expected in (
+            (5, {}, 409), (14, {}, 409), (19, {}, 409), (1, success, 500),
+            (0, {"ok": True}, 500), (0, dict(success, backup_id="other"), 500),
+            (0, dict(success, report_deleted="true"), 500), (0, dict(success, ok=1), 500),
+        ):
+            with self.subTest(status=status, receipt=receipt):
+                headers, reply = self.json_request(request, method="POST",
+                    status=status, reply=json.dumps(receipt))
+                self.assertIn(str(expected).encode(), headers)
+                self.assertIs(reply["ok"], False)
+        headers, reply = self.json_request(request, method="POST", reply=json.dumps(success))
+        self.assertIn(b"200 OK", headers)
+        self.assertIs(reply["deleted"], True)
+        self.assertEqual(reply["backup_id"], request["backup_id"])
+        self.assertEqual(reply["report_token"], request["report_token"])
+        self.assertIn("Prüfbericht gelöscht", reply["message"])
+        self.assertIn("Vergleichsbasis", reply["message"])
 
     def test_interrupted_export_can_retry_and_finished_trio_can_be_downloaded(self):
         row = {"backup_id":"fixture", "status":"complete", "validation":{"status":"ok"}, "export_status":"interrupted"}

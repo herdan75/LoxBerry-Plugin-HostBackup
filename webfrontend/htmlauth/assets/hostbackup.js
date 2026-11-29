@@ -211,6 +211,7 @@
   var overviewEpoch = 0, overviewRefreshPending = false;
   var csrfRefresh = null, busyForms = new WeakSet(), busyCount = 0, pendingImport = false, intentionalNavigation = false;
   var reportDownloadUrl = null;
+  var displayedVerification = null, deletingReports = new Set(), deletedReports = new Set();
   var liveReportRequest = null;
   var viewOpeners = Object.create(null), reportSequence = 0, backupListSequence = 0;
   // An explicit action may reveal its result, but a slow response must never
@@ -427,9 +428,14 @@
     node.className = 'notice dismissible-notice ' + (kind || ''); setView('action-feedback', true, false);
     if (intent && mayReveal(intent)) { viewOpeners['action-feedback'] = intent.opener; focusView(node, intent); }
   }
-  function prepareReport(opener) {
+  function discardReportContent() {
+    displayedVerification = null;
     if (reportDownloadUrl) { URL.revokeObjectURL(reportDownloadUrl); reportDownloadUrl = null; }
     var target = byId('operation-result'); target.replaceChildren();
+    return target;
+  }
+  function prepareReport(opener) {
+    var target = discardReportContent();
     var toolbar = el('div', undefined, 'result-toolbar'); toolbar.append(closeViewButton('operation-result', 'Ergebnis schliessen')); target.append(toolbar);
     if (opener) viewOpeners['operation-result'] = opener;
     setView('operation-result', true, false); return target;
@@ -586,6 +592,7 @@
   var backupTaskStates = null, backupListReadAt = null, backupListTargetWrites = 0, backupListTargetEpoch = 0;
   function invalidateBackupListTarget() {
     ++backupListTargetWrites; ++backupListTargetEpoch; ++backupListSequence;
+    if (displayedVerification) { discardReportContent(); setView('operation-result', false, false); }
     var restoreForm = app.querySelector('.restore-start-form'); if (restoreForm) resetRestorePreview(restoreForm);
     backupListReadAt = null; byId('backup-list-body').replaceChildren();
     byId('backup-list-message').textContent = 'Die Einstellungen werden gespeichert. Die Liste wird anschliessend vom gespeicherten Ziel geladen.';
@@ -796,8 +803,48 @@
     headers.forEach(function (header) { tr.append(el('th', header)); }); head.append(tr);
     rows.forEach(function (row) { var line = el('tr'); row.forEach(function (value, index) { var td = el('td', String(value === undefined || value === null ? '' : value)); td.dataset.label = headers[index]; line.append(td); }); body.append(line); }); table.append(head, body); target.append(table);
   }
-  function renderReport(action, data, opener, intent) {
+  function addReportDeletion(target, actions, context) {
+    var button = el('button', 'Prüfbericht löschen', 'danger');
+    button.type = 'button'; button.dataset.role = 'none'; button.id = 'delete-verification-report';
+    button.disabled = deletingReports.has(context.token);
+    button.addEventListener('click', async function () {
+      var intent = navigation(button), sequence = reportSequence;
+      function current() { return context === displayedVerification && context.epoch === backupListTargetEpoch &&
+        !backupListTargetWrites && !target.hidden && sequence === reportSequence &&
+        (!context.task || (currentTask === context.task && !byId('integrity-report-form').hidden && byId('integrity-report-form').elements.backup_id.value === context.id)); }
+      if (!current() || deletingReports.has(context.token) || !root.confirm('Den angezeigten Prüfbericht für Backup „' + context.id +
+          '“ wirklich löschen? Nur der gespeicherte Prüfbericht wird entfernt. Backup, Prüfsummen-Vergleichsbasis und persönliche Restore-Testeinträge bleiben erhalten.')) return;
+      deletingReports.add(context.token); button.disabled = true; busyCount += 1;
+      try {
+        var csrf = await refreshCSRF();
+        if (!current()) return; // The panel, saved target or selected task changed while confirming the session.
+        var body = new URLSearchParams({action:'delete-verification-report', backup_id:context.id, report_token:context.token, confirm_delete_report:'1', csrf_token:csrf});
+        var reply = await request('delete-verification-report', {}, {method:'POST', headers:{'X-CSRF-Token':csrf}, body:body});
+        if (reply.ok !== true || reply.deleted !== true || reply.backup_id !== context.id || reply.report_token !== context.token)
+          throw new Error('Die Löschung konnte dem angezeigten Bericht nicht zugeordnet werden. Bitte den Prüfbericht erneut öffnen.');
+        deletedReports.add(context.token);
+        // A fresh/newer report or another result must never be cleared by this receipt.
+        if (!displayedVerification || displayedVerification.token !== context.token) return;
+        if (target.hidden) { discardReportContent(); setView('operation-result', false, false); return; }
+        prepareReport(null);
+        target.append(el('h3', 'Prüfbericht gelöscht'), el('p', 'Der angezeigte Prüfbericht für Backup „' + context.id + '“ wurde gelöscht. Backup, Vergleichsbasis und persönliche Restore-Testeinträge bleiben erhalten.'));
+        focusView(target, intent);
+      } catch (error) {
+        if (current()) feedback(error.message + ' Bitte den Prüfbericht erneut öffnen, um den aktuellen Stand zu sehen.', 'error', undefined, intent);
+      } finally {
+        deletingReports.delete(context.token); busyCount -= 1;
+        var retry = byId('delete-verification-report');
+        if (retry && displayedVerification && displayedVerification.token === context.token) retry.disabled = false;
+      }
+    });
+    actions.append(button);
+  }
+  function renderReport(action, data, opener, intent, reportTask) {
     var target = prepareReport(opener);
+    if (action === 'verification-report') {
+      displayedVerification = {id:data.backup_id, token:data.report_token, task:reportTask || '', epoch:backupListTargetEpoch};
+      data = Object.assign({}, data); delete data.report_token; // Transport-only revision, not part of the downloadable report.
+    }
     if (action === 'backup-preview') {
       target.append(el('h3', 'Vorschau des nächsten Backups'), el('p', 'Gespeicherter Stand: ' + backupModeLabel(data.backup_mode) + ' / ' + metadataLabel(data.metadata_mode)));
       if (data.preflight && data.preflight.status === 'error') target.append(el('p', 'Backup noch nicht möglich: Bitte die folgenden Prüfergebnisse beachten.'));
@@ -828,7 +875,7 @@
       target.append(el('h3', action === 'record-restore-test' ? 'Persönlicher Restore-Test' : action === 'verification-report' ? 'Integritätsbericht' : 'Strukturprüfung'));
       if (action === 'verification-report') target.append(el('p', 'Backup: ' + (data.backup_id || 'unbekannt')),
         el('p', 'Zuletzt gespeicherter Bericht am eingestellten Backup-Ziel. Bitte das Prüfdatum beachten: Er kann aus einem früheren oder späteren Prüflauf stammen.', 'muted'));
-      var statusLabels = { not_checked: 'Noch kein Bericht der Dateiinhaltsprüfung vorhanden. Dieser Bericht ist von den Hinweisen der Backup-Abschlussprüfung getrennt.', stale: 'Der gespeicherte Bericht lässt sich dem aktuellen Backup-Stand nicht sicher zuordnen. Er bestätigt daher nicht dessen aktuellen Inhalt.', structure_verified: 'Die Repository-Struktur wurde geprüft, jedoch nicht der vollständige Inhalt.', baseline_created: 'Eine Prüfsummen-Basis wurde neu erstellt. Erst spätere Prüfungen vergleichen die Dateien mit diesem Stand. Dies bestätigt nicht rückwirkend die ursprüngliche Sicherung.', baseline_exists: 'Eine Prüfsummen-Basis ist vorhanden. Es wurde kein neuer Inhaltsvergleich durchgeführt.', verified: data.verification_scope === 'entire-shared-repository-data' ? 'Die Datenintegrität des gemeinsamen Repositorys wurde geprüft.' : 'Die Dateien stimmen mit der gespeicherten Prüfsummen-Basis überein.', changed: 'Abweichungen von der gespeicherten Prüfsummen-Basis gefunden. Bitte die Details prüfen.', error: 'Die Prüfung konnte nicht vollständig durchgeführt werden.' };
+      var statusLabels = { not_checked: 'Kein Prüfbericht der Dateiinhaltsprüfung gespeichert. Dieser Bericht ist von den Hinweisen der Backup-Abschlussprüfung getrennt.', stale: 'Der gespeicherte Bericht lässt sich dem aktuellen Backup-Stand nicht sicher zuordnen. Er bestätigt daher nicht dessen aktuellen Inhalt.', structure_verified: 'Die Repository-Struktur wurde geprüft, jedoch nicht der vollständige Inhalt.', baseline_created: 'Eine Prüfsummen-Basis wurde neu erstellt. Erst spätere Prüfungen vergleichen die Dateien mit diesem Stand. Dies bestätigt nicht rückwirkend die ursprüngliche Sicherung.', baseline_exists: 'Eine Prüfsummen-Basis ist vorhanden. Es wurde kein neuer Inhaltsvergleich durchgeführt.', verified: data.verification_scope === 'entire-shared-repository-data' ? 'Die Datenintegrität des gemeinsamen Repositorys wurde geprüft.' : 'Die Dateien stimmen mit der gespeicherten Prüfsummen-Basis überein.', changed: 'Abweichungen von der gespeicherten Prüfsummen-Basis gefunden. Bitte die Details prüfen.', error: 'Die Prüfung konnte nicht vollständig durchgeführt werden.' };
       if (action !== 'record-restore-test') target.append(el('p', statusLabels[data.status] || ('Status: ' + (data.status || 'siehe Prüfergebnis'))));
       if (data.message) target.append(el('p', String(data.message), data.status === 'error' ? 'notice error' : 'muted'));
       if (data.restore_test) {
@@ -841,12 +888,18 @@
       if (action === 'verification-report' && data.report_available !== false && data.status !== 'not_checked') target.append(el('p', 'Geprüft am: ' + (data.checked_at || 'unbekannt') + ' · Vergleichsbasis vom: ' + (data.baseline_at || 'unbekannt')));
       if (data.changes) reportRows(target, ['Datei', 'Änderung'], data.changes.map(function (item) { return [item.path, item.change]; }));
       if (action === 'verification-report' && data.report_available !== false && data.status !== 'not_checked') {
+        var actions = el('div', undefined, 'actions');
         var reportText = JSON.stringify(data, null, 2);
         if (reportText.length <= 16777216) {
           reportDownloadUrl = URL.createObjectURL(new Blob([reportText], { type: 'application/json;charset=utf-8' }));
           var download = el('a', 'Prüfbericht herunterladen', 'button-link'); download.id = 'verification-download'; download.href = reportDownloadUrl;
-          download.download = String(data.backup_id || 'backup').replace(/[^A-Za-z0-9._-]/g, '_') + '-verification.json'; download.dataset.ajax = 'false'; target.append(download);
+          download.download = String(data.backup_id || 'backup').replace(/[^A-Za-z0-9._-]/g, '_') + '-verification.json'; download.dataset.ajax = 'false'; actions.append(download);
         }
+        if (data.report_available === true && validReportBackupId(data.backup_id) &&
+            typeof displayedVerification.token === 'string' && displayedVerification.token.length === 64 && /^[a-f0-9]+$/.test(displayedVerification.token)) {
+          addReportDeletion(target, actions, displayedVerification);
+        }
+        if (actions.childElementCount) target.append(actions);
       }
     } else target.append(el('h3', 'Ergebnis'));
     var details = el('details'), raw = el('pre', JSON.stringify(data, null, 2)); details.append(el('summary', 'Technische Details'), raw); target.append(details);
@@ -871,6 +924,7 @@
     if (explicit) { userSelectedTask = true; setView('task-monitor', true, true); }
     if (task === currentTask) return;
     cancelLiveReportRequest();
+    if (displayedVerification && displayedVerification.task) { discardReportContent(); setView('operation-result', false, false); }
     currentTask = task; finalTask = ''; followLog = true; byId('task-log').textContent = 'Log wird geladen...';
     byId('integrity-report-form').hidden = true; byId('integrity-report-form').elements.backup_id.value = ''; delete byId('integrity-report-form').dataset.reportTask;
     stopIntegrityPulse();
@@ -1137,17 +1191,19 @@
     if ((form.method || 'get').toLowerCase() !== 'post') {
       if (!form.classList.contains('operation-form')) return;
       event.preventDefault(); var params = Object.fromEntries(new FormData(form)), sequence = ++reportSequence, opener = intent.opener;
-      var reportTask = form.id === 'integrity-report-form' ? form.dataset.reportTask : '';
+      var reportTask = form.id === 'integrity-report-form' ? form.dataset.reportTask : '', readEpoch = backupListTargetEpoch;
+      if (params.action === 'verification-report' && (backupListTargetWrites || !validReportBackupId(params.backup_id))) return;
       if (form.id === 'integrity-report-form' && (!reportTask || reportTask !== currentTask || form.hidden || !validReportBackupId(params.backup_id))) return;
       if (reportTask) liveReportRequest = {sequence:sequence,task:reportTask};
-      var reportIsCurrent = function () { return sequence === reportSequence && (!reportTask ||
+      var reportIsCurrent = function () { return sequence === reportSequence && readEpoch === backupListTargetEpoch && (!reportTask ||
         (reportTask === currentTask && form.dataset.reportTask === reportTask && form.elements.backup_id.value === params.backup_id && !form.hidden && !byId('task-monitor-content').hidden)); };
       feedback('Prüfergebnis wird geladen...', undefined, sequence);
       try {
         var result = await request(params.action, params);
         if (reportIsCurrent()) {
-          if (reportTask && (!result || result.backup_id !== params.backup_id)) throw new Error('Der Prüfbericht gehört nicht zum ausgewählten Backup. Bitte erneut laden.');
-          setView('action-feedback', false, false); renderReport(params.action, result, opener, intent);
+          if (params.action === 'verification-report' && (!result || result.backup_id !== params.backup_id)) throw new Error('Der Prüfbericht gehört nicht zum ausgewählten Backup. Bitte erneut laden.');
+          if (params.action === 'verification-report' && deletedReports.has(result.report_token)) throw new Error('Dieser Prüfbericht wurde inzwischen gelöscht. Bitte den aktuellen Stand erneut laden.');
+          setView('action-feedback', false, false); renderReport(params.action, result, opener, intent, reportTask);
         }
       } catch (error) { if (reportIsCurrent()) feedback(error.message, 'error', undefined, intent); }
       finally { if (liveReportRequest && liveReportRequest.sequence === sequence) liveReportRequest = null; }

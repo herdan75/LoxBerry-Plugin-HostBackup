@@ -511,7 +511,7 @@ sub action_info {
     'inspect-backup' => ['Backup-Struktur prüfen', 'Prüft den Aufbau des gespeicherten Backups, Manifest, Sicherungsverfahren und Datenformat sowie die Plausibilität der enthaltenen Dateien. Auch diese Prüfung kann bei grossen Backups dauern. Sie verändert keine Backup-Dateien, vergleicht aber keine Prüfsummen aller Dateiinhalte und führt keinen Restore aus.'],
     'repository-restore' => ['Portable Sicherungsstände wiederherstellen', 'Dieses Backup verwendet gemeinsam gespeicherte Datenblöcke in einem Repository. Der einzelne Backup-Ordner ist keine eigenständige Sicherung: nicht verschieben oder als gewöhnliches Archiv exportieren. Für den vollständigen Restore zunächst in einer Offline-/Rescue-Umgebung mit dem CLI-Befehl repository-stage bereitstellen. Erforderlich sind der passende Schlüssel und ein leerer geeigneter Linux-Zwischenspeicher mit Platz für den vollständigen Stand sowie Reserve. Danach den geprüften Recovery-Plan mit Volume-Zuordnungen verwenden. Kein direkter Online-Restore und keine automatische Migration zwischen x86 und ARM. Details stehen in der verlinkten Portable-Repository-Anleitung.'],
     'verify-backup' => ['Dateiinhalte prüfen', 'Liest die gesicherten Dateiinhalte vollständig und berechnet SHA-256-Prüfsummen. Ohne vorhandene Vergleichsbasis wird diese zuerst angelegt: Das ist noch kein Nachweis unveränderter Inhalte. Spätere Prüfungen vergleichen Inhalte und erfasste Metadaten mit dieser Basis. Bei einem portablen Vollbackup wird die Archivdatei geprüft; bei portablen Repository-Ständen umfasst die Inhaltsprüfung das gemeinsame Repository. Je nach Datenmenge, Dateianzahl und Datenträger kann das lange dauern. Der Live-Status zeigt die aktuelle Prüfphase und verfügbare Messwerte. Nur bei bekannter Gesamtgrösse der Archivdatei wird ein Prozentwert für das Lesen angezeigt; das ist noch kein erfolgreiches Prüfergebnis. Ohne bekannte Gesamtgrösse oder laufende Messwerte wird kein Prozentwert geschätzt. Das Ergebnis erscheint nach Abschluss im Live-Status und im Prüfbericht. Ein erfolgreicher Vergleich ersetzt keinen Restore-Test.'],
-    'verification-report' => ['Prüfbericht', 'Zeigt das zuletzt gespeicherte Ergebnis der Dateiinhaltsprüfung und vorhandene persönliche Restore-Testeinträge. Startet keine neue Prüfung. Achte auf Prüfdatum und Status: Eine erstmals erstellte Vergleichsbasis ist noch kein erfolgreicher Inhaltsvergleich; ein persönlich dokumentierter Restore-Test wurde nicht vom Plugin überprüft. Der Bericht kann als JSON heruntergeladen werden.'],
+    'verification-report' => ['Prüfbericht', 'Zeigt das zuletzt gespeicherte Ergebnis der Dateiinhaltsprüfung und vorhandene persönliche Restore-Testeinträge. Startet keine neue Prüfung. Achte auf Prüfdatum und Status: Eine erstmals erstellte Vergleichsbasis ist noch kein erfolgreicher Inhaltsvergleich; ein persönlich dokumentierter Restore-Test wurde nicht vom Plugin überprüft. Du kannst den Bericht als JSON herunterladen. Mit «Prüfbericht löschen» entfernst du nach Bestätigung nur diesen gespeicherten Bericht; Backup, Vergleichsbasis und persönliche Restore-Testeinträge bleiben erhalten.'],
     'recovery-sheet' => ['Wiederherstellungsblatt', 'Lädt ein Textblatt mit Angaben zu diesem Backup und Hinweisen für eine spätere Wiederherstellung herunter. Bewahre es getrennt vom LoxBerry zusammen mit dem Backup auf. Es enthält nicht die gesicherten Dateien, startet keinen Restore und richtet weder Partitionen noch Bootloader ein. Ein erfolgreicher Systemstart ist damit nicht bewiesen.'],
     'protect-backup' => ['Löschschutz', 'Schützt dieses Backup vor der manuellen Backup-Löschung und der automatischen Aufbewahrungsbereinigung im Plugin. Schutz aufheben entfernt nur diese Markierung; es löscht das Backup nicht. Die jüngste brauchbare Sicherung bleibt zusätzlich geschützt. Der Schutz verhindert keine Änderungen oder Löschungen ausserhalb des Plugins und schützt nicht vor einem defekten Datenträger.'],
     'record-restore-test' => ['Externen Restoretest dokumentieren', 'Trägt Ergebnis, Zeitpunkt und Notiz eines von dir bereits durchgeführten Restore-Tests ein, etwa auf einem Testdatenträger oder in einer Rescue-Umgebung. Hier wird kein Restore gestartet. Der Eintrag gehört zum aktuellen Manifest dieses Backups und ist nur deine persönliche Dokumentation, kein automatischer Nachweis. Er verändert weder Prüfergebnis noch Restore-Freigaben.'],
@@ -578,6 +578,8 @@ if ($notice eq 'saved') {
   $message = 'Sichere Aufbewahrung der Wiederherstellungsdatei bestätigt. Vor einem Backup Einstellungen speichern und die Zielprüfung ausführen.';
 } elsif ($notice eq 'failure_acknowledged') {
   $message = 'Hinweis zurückgesetzt. Die Fehlerursache wird dadurch nicht behoben. Protokolle, Prüfergebnisse und ausstehende Neustarts von Diensten bleiben erhalten.';
+} elsif ($notice eq 'verification_report_deleted') {
+  $message = 'Prüfbericht gelöscht. Das Backup, die Vergleichsbasis und persönliche Restore-Testeinträge bleiben erhalten.';
 } elsif ($notice eq 'verification_started') {
   $message = 'Integritätsprüfung gestartet. Die gesicherten Daten werden im Hintergrund gelesen. Fortschritt und Ergebnis findest du im Live-Status.';
 } elsif ($notice eq 'file_restore_started') {
@@ -686,6 +688,27 @@ if ($action eq 'acknowledge-failure') {
     unless $status == 0 && ref($result) eq 'HASH' && $result->{ok} && ($result->{failure_token} || '') eq $token;
   json_response({ ok => JSON::PP::true, failure_token => $token, message => 'Hinweis zurückgesetzt. Die Fehlerursache wird dadurch nicht behoben. Protokolle, Prüfergebnisse und ausstehende Neustarts von Diensten bleiben erhalten.' }) if $ajax_request;
   redirect_with(msg => 'failure_acknowledged');
+}
+
+if ($action eq 'delete-verification-report') {
+  reject_request('405 Method Not Allowed', 'Ein Prüfbericht kann nur durch eine bestätigte POST-Anfrage gelöscht werden.') unless $q->request_method eq 'POST';
+  reject_request('403 Forbidden', 'Bitte zuerst am LoxBerry anmelden.') unless length($ENV{REMOTE_USER} // '');
+  reject_request('403 Forbidden', 'Sitzungsbestätigung abgelaufen. Bitte erneut versuchen.') unless valid_csrf_request();
+  reject_request('400 Bad Request', 'Bitte das Löschen dieses Prüfberichts ausdrücklich bestätigen.') unless ($q->param('confirm_delete_report') // '') eq '1';
+  my $token = $q->param('report_token') // '';
+  reject_request('400 Bad Request', 'Ungültige Backup-ID oder ungültiger Berichtsstand.')
+    unless $backup_id =~ /\A[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}\z/ && index($backup_id, '..') < 0 && $token =~ /\A[a-f0-9]{64}\z/;
+  my ($status, $out) = run_shell(backend_cmd('delete-verification-report', $backup_id, $token));
+  reject_request('409 Conflict', 'Ein anderer Vorgang ist aktiv. Bitte nach seinem Abschluss den Prüfbericht erneut öffnen.') if $status == 5;
+  reject_request('409 Conflict', 'Dieser Berichtsstand ist nicht mehr aktuell oder nicht mehr vorhanden. Bitte den Prüfbericht erneut öffnen.') if $status == 19;
+  reject_request('409 Conflict', 'Das gespeicherte Backup-Ziel ist nicht verfügbar oder wurde geändert. Bitte Ziel und Einbindung prüfen.') if $status == 14;
+  my $result = !$status && eval { decode_json($out) };
+  reject_request('500 Internal Server Error', 'Das Löschen des Prüfberichts konnte nicht bestätigt werden. Bitte den Bericht erneut öffnen und seinen Stand prüfen.')
+    unless ref($result) eq 'HASH' && JSON::PP::is_bool($result->{ok}) && $result->{ok}
+      && JSON::PP::is_bool($result->{report_deleted}) && $result->{report_deleted} && ($result->{backup_id} // '') eq $backup_id;
+  json_response({ ok => JSON::PP::true, deleted => JSON::PP::true, backup_id => $backup_id, report_token => $token,
+    message => notice_text('verification_report_deleted') }) if $ajax_request;
+  redirect_with(msg => 'verification_report_deleted');
 }
 
 if ($action =~ /^(?:task-overview|source-info|backup-preview|storage-info|verification-report|inspect-backup|runtime-cleanup-preview)$/) {

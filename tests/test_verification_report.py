@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import unittest
@@ -247,6 +248,9 @@ do './webfrontend/htmlauth/index.cgi'; die $@ if $@;
     def test_unsafe_report_link_is_not_followed(self):
         self.warning_backup()
         path = self.report_path()
+        MAINT.integrity(self.root, self.state, "warning")
+        confirmed = MAINT.integrity(self.root, self.state, "warning", report_only=True)["report_token"]
+        path.unlink()
         outside = self.state / "outside-report"
         outside.write_bytes(b'PRIVATE SENTINEL')
         try:
@@ -256,7 +260,11 @@ do './webfrontend/htmlauth/index.cgi'; die $@ if $@;
         report = MAINT.integrity(self.root, self.state, "warning", report_only=True)
         self.assert_not_verified(report, "error", False)
         self.assertNotIn("PRIVATE SENTINEL", json.dumps(report))
+        self.assertNotIn("report_token", report)
+        with self.assertRaises(ValueError):
+            MAINT.delete_verification_report(self.root, self.state, "warning", confirmed)
         self.assertTrue(path.is_symlink())
+        self.assertEqual(outside.read_bytes(), b'PRIVATE SENTINEL')
 
     def test_hardlinked_report_is_not_read_or_replaced(self):
         self.warning_backup()
@@ -314,6 +322,184 @@ do './webfrontend/htmlauth/index.cgi'; die $@ if $@;
         self.assertIn("500 Internal Server Error", headers)
         self.assertFalse(report["ok"])
         self.assertIn("HostBackup maintenance", report["error"])
+
+
+class VerificationReportDeletionTests(unittest.TestCase):
+    setUp = fixture.MaintenanceTests.setUp
+    backup = fixture.MaintenanceTests.backup
+    repository_fixture = fixture.MaintenanceTests.repository_fixture
+    repository_backup = fixture.MaintenanceTests.repository_backup
+
+    def view(self, name):
+        return MAINT.integrity(self.root, self.state, name, report_only=True)
+
+    def delete(self, name, token):
+        return MAINT.delete_verification_report(self.root, self.state, name, token)
+
+    def contents(self):
+        # Check *all* fixture files, including neighbors and SQLite bytes. Do not
+        # compare atime (inspection itself may change it) or directory mtimes.
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.root.parent.rglob("*") if p.is_file()}
+
+    def test_deletes_only_displayed_report_native_and_portable_and_reuses_exact_baseline(self):
+        self.backup("other")
+        MAINT.integrity(self.root, self.state, "other")
+        for name in ("native", "portable"):
+            with self.subTest(name=name):
+                target = self.backup(name)
+                if name == "portable":
+                    shutil.rmtree(target / "rootfs")
+                    (target / "rootfs.tar").write_bytes(b"portable archive fixture")
+                MAINT.protect(self.root, self.state, name, True)
+                (self.state / "logs" / (name + ".log")).write_text("Do not remove this log.")
+                (self.state / "tasks" / (name + ".json")).write_text('{"state":"finished"}')
+                original = MAINT.integrity(self.root, self.state, name)
+                MAINT.record_restore_test(self.root, self.state, name, "passed", "2020-01-01T00:00:00Z", "Keep proof")
+                token = self.view(name)["report_token"]
+                self.assertRegex(token, r"^[a-f0-9]{64}$")
+                _, _, _, baseline, report = MAINT.integrity_paths(self.root, self.state, name)
+                before = self.contents()
+                self.assertEqual(self.delete(name, token), {"ok": True, "backup_id": name, "report_deleted": True})
+                self.assertEqual(self.contents(), {p: value for p, value in before.items() if p != report})
+                missing = self.view(name)
+                self.assertFalse(missing["report_available"])
+                self.assertNotIn("report_token", missing)
+                self.assertTrue(missing["restore_tested"])
+                self.assertEqual(missing["restore_test"]["note"], "Keep proof")
+                with self.assertRaises(MAINT.ReportConflict):
+                    self.delete(name, token)
+                next_report = MAINT.integrity(self.root, self.state, name)
+                self.assertEqual(next_report["status"], "verified")
+                self.assertEqual(next_report["baseline_at"], original["baseline_at"])
+                self.assertEqual(baseline.read_bytes(), before[baseline][0])
+                self.assertNotEqual(self.view(name)["report_token"], token)
+                if name == "native":
+                    self.delete(name, self.view(name)["report_token"])
+                    (target / "rootfs/etc/hosts").write_text("modified after original baseline")
+                    self.assertEqual(MAINT.integrity(self.root, self.state, name)["status"], "changed")
+
+    def test_repository_report_deletion_does_not_check_or_forget_snapshots_packs_or_key(self):
+        adapter = self.repository_fixture()
+        local_keys = MAINT.state_dir(self.state, "repositories")
+        (local_keys / "fixture.key").write_bytes(b"keep this test key")
+        self.repository_backup(adapter, "snapshot")
+        MAINT.integrity(self.root, self.state, "snapshot")
+        token = self.view("snapshot")["report_token"]
+        report = MAINT.integrity_paths(self.root, self.state, "snapshot")[-1]
+        before = self.contents()
+        with mock.patch.object(adapter, "forget", side_effect=AssertionError("Do not forget a snapshot")), \
+                mock.patch.object(adapter, "check", side_effect=AssertionError("Do not verify while deleting")):
+            self.assertTrue(self.delete("snapshot", token)["report_deleted"])
+        self.assertEqual(self.contents(), {p: value for p, value in before.items() if p != report})
+        self.assertEqual(MAINT.integrity(self.root, self.state, "snapshot")["status"], "verified")
+
+    def test_stale_confirmations_cannot_delete_replaced_report_or_cross_target_or_manifest(self):
+        target = self.backup("one")
+        self.backup("two")
+        for name in ("one", "two"):
+            MAINT.integrity(self.root, self.state, name)
+        report = MAINT.integrity_paths(self.root, self.state, "one")[-1]
+        old = self.view("one")["report_token"]
+        self.assertEqual(self.view("one")["report_token"], old)
+        with self.assertRaises(MAINT.ReportConflict):
+            self.delete("two", old)
+        # Even an atomic replacement of byte-identical JSON is a new revision.
+        replacement = self.state / "replacement"
+        replacement.write_bytes(report.read_bytes())
+        replacement.replace(report)
+        with self.assertRaises(MAINT.ReportConflict):
+            self.delete("one", old)
+        saved = self.view("one")["report_token"]
+        self.assertNotEqual(saved, old)
+        second_root = self.root.parent / "alternate-target"
+        shutil.copytree(self.root, second_root)
+        # Set up an identical existing report at the other target. Identifiers
+        # and report bytes alone do not entitle a confirmation there.
+        alt_report = MAINT.integrity_paths(second_root, self.state, "one")[-1]
+        alt_report.write_bytes(report.read_bytes())
+        with self.assertRaises(MAINT.ReportConflict):
+            MAINT.delete_verification_report(second_root, self.state, "one", saved)
+        self.assertTrue(alt_report.exists())
+        (target / "manifest.json").write_bytes((target / "manifest.json").read_bytes() + b" ")
+        with self.assertRaises(MAINT.ReportConflict):
+            self.delete("one", saved)
+        stale = self.view("one")
+        self.assertEqual(stale["status"], "stale")
+        self.assertTrue(self.delete("one", stale["report_token"])["report_deleted"])
+        self.assertTrue(alt_report.is_file())
+
+    def test_rejects_invalid_proof_tampered_or_unsafe_reports_without_unlinking(self):
+        self.backup("one")
+        MAINT.integrity(self.root, self.state, "one")
+        path = MAINT.integrity_paths(self.root, self.state, "one")[-1]
+        token = self.view("one")["report_token"]
+        raw = path.read_bytes()
+        for malformed in (None, "", "A"*64, "00", token+"\n", "../other/report.json"):
+            with self.subTest(token=malformed), self.assertRaises(ValueError):
+                self.delete("one", malformed)
+            self.assertEqual(path.read_bytes(), raw)
+        for corrupt in (b"{", json.dumps({"backup_id": "wrong", "report_token": token}).encode()):
+            path.write_bytes(corrupt)
+            with self.assertRaises(ValueError):
+                self.delete("one", token)
+            self.assertNotIn("report_token", self.view("one"))
+            self.assertEqual(path.read_bytes(), corrupt)
+        path.write_bytes(raw)
+        alias = self.state / "outside"
+        os.link(path, alias)
+        with self.assertRaises(ValueError):
+            self.delete("one", token)
+        self.assertTrue(path.is_file())
+        self.assertEqual(alias.read_bytes(), raw)
+
+    def test_confirmed_report_cannot_be_deleted_after_replacement_during_validation(self):
+        self.backup("one")
+        MAINT.integrity(self.root, self.state, "one")
+        path = MAINT.integrity_paths(self.root, self.state, "one")[-1]
+        token = self.view("one")["report_token"]
+        load = MAINT.load_integrity_report
+        def racing_refresh(*args):
+            displayed = load(*args)
+            MAINT.atomic_json(path, {"backup_id": "one", "status": "changed", "content_verified": False})
+            return displayed
+        with mock.patch.object(MAINT, "load_integrity_report", side_effect=racing_refresh), self.assertRaises(MAINT.ReportConflict):
+            self.delete("one", token)
+        self.assertEqual(json.loads(path.read_bytes())["status"], "changed")
+
+    def test_real_cli_explicit_token_and_exit_codes(self):
+        self.backup("one")
+        MAINT.integrity(self.root, self.state, "one")
+        command = [sys.executable, "-B", MAINT.__file__, "delete-verification-report", str(self.root), "one",
+                   "--state", str(self.state)]
+        def execute(*args):
+            return subprocess.run(command + list(args), capture_output=True, timeout=20)
+        self.assertNotEqual(execute().returncode, 0)
+        token = self.view("one")["report_token"]
+        self.assertEqual(execute("--report-token", "0"*64).returncode, 19)
+        ok = execute("--report-token", token)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(json.loads(ok.stdout), {"backup_id":"one", "ok":True, "report_deleted":True})
+        self.assertEqual(execute("--report-token", token).returncode, 19)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory permission checks")
+    def test_writable_report_or_local_integrity_directory_never_offers_or_applies_deletion(self):
+        self.backup("one")
+        MAINT.integrity(self.root, self.state, "one")
+        path = MAINT.integrity_paths(self.root, self.state, "one")[-1]
+        for component in (path.parent, path):
+            with self.subTest(name=component.name):
+                token = self.view("one")["report_token"]
+                mode = component.stat().st_mode & 0o777
+                try:
+                    component.chmod(mode | 0o020)
+                    report = self.view("one")
+                    self.assertTrue(report["report_available"])
+                    self.assertNotIn("report_token", report)
+                    with self.assertRaises(ValueError):
+                        self.delete("one", token)
+                    self.assertTrue(path.is_file())
+                finally:
+                    component.chmod(mode)
 
 
 if __name__ == "__main__":

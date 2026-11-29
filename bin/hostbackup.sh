@@ -575,6 +575,7 @@ verify_backup_target() {
   expected_fstype="$(json_get_string target_fstype)"
   expected_majmin="$(json_get_string target_majmin)"
   if [ -z "$expected_marker" ]; then
+    [ "${3:-}" != existing-only ] || { echo "Backup target is not registered." >&2; return 14; }
     migrate_target_registration "$root" || { echo "Backup target is not registered. Save settings again." >&2; return 14; }
     expected_marker="$(json_get_string target_marker)"
     expected_mountpoint="$(json_get_string target_mountpoint)"
@@ -5325,6 +5326,22 @@ maintenance_action() {
   esac
 }
 
+delete_verification_report() {
+  local root
+  [ "$#" -eq 2 ] && [ "${#1}" -le 255 ] && [[ "$2" =~ ^[0-9a-f]{64}$ ]] || return 11
+  require_backup_id "$1"
+  require_root_for_write
+  # Do not repair/register anything on the backup medium to remove a local
+  # report. The read-only Python identity check rejects a missing backup marker.
+  # Configuration writes take the exclusive operation lock, so read the target
+  # only AFTER locking. Verification holds the same per-backup lock exclusively.
+  acquire_operation_lock shared
+  acquire_backup_lock "$1" exclusive
+  root="$(backup_root)"
+  verify_backup_target "$root" false existing-only
+  maintenance_helper delete-verification-report "$root" "$1" --report-token "$2"
+}
+
 start_integrity_check() {
   require_root_for_write
   local backup_id="$1" root target task log_file pid
@@ -5467,6 +5484,7 @@ Actions:
   inspect-backup ID      Locally inspect stored backup structure
   verify-backup ID       Start comparison with local integrity baseline
   verification-report ID Print last integrity report as JSON
+  delete-verification-report ID TOKEN  Delete only the selected report, not its baseline
   record-restore-test ID RESULT DATE NOTE Document an external manual restore test
   integrity-schedule    Check one due backup when optional integrity is enabled
   protect-backup ID true|false  Protect a backup against cleanup/deletion
@@ -5514,6 +5532,7 @@ case "$action" in
   verify-worker) shift; integrity_worker "${1:?BACKUP_ID required}" "${2:?TASK required}" ;;
   integrity-schedule) integrity_schedule ;;
   verification-report) shift; maintenance_action report "${1:?BACKUP_ID required}" ;;
+  delete-verification-report) shift; delete_verification_report "$@" ;;
   record-restore-test) shift; maintenance_action record-restore-test "${1:?BACKUP_ID required}" "${2:?RESULT required}" "${3:?DATE required}" "${4:-}" ;;
   maintenance-config) shift; maintenance_config "${1:?JSON required}" ;;
   maintenance-preview) maintenance_action retention ;;
