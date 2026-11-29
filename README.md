@@ -1206,11 +1206,41 @@ Die Ergebnisanzeige unterscheidet:
 - **Integritätsprüfung nicht erfolgreich abgeschlossen:** Fehler im Protokoll
   prüfen; ein älterer Prüfbericht bestätigt diesen fehlgeschlagenen Lauf nicht.
 
-Ein separates Löschen der Vergleichsbasis wird nicht angeboten. Wird ein Backup
-über HostBackup gelöscht, werden auch seine zugehörige Prüfbasis, der Prüfbericht
-und persönliche Restore-Testeinträge bereinigt. Ein Bereinigungsfehler wird als
-Warnung gemeldet; Fehlerhinweise zurücksetzen oder Logs bereinigen löscht diese
-Prüfdaten nicht.
+**Auf dem eigenen LoxBerry ausprobieren:** Ein bereits erfolgreich abgeschlossenes
+Backup am eingestellten Ziel reicht; seine Daten müssen dafür nicht geändert werden.
+
+1. Unter **Backups → Prüfen und schützen → Dateiinhalte prüfen** die Prüfung für
+   das gewünschte Backup starten. **Backup-Struktur prüfen** und **Nächstes
+   Backup prüfen** starten nicht diese Dateiinhaltsprüfung.
+2. Den **Live-Status** im geöffneten Browser beobachten. Bei einer
+   Linux-Dateisicherung ist der Punkt sichtbar, beim Lesen eines portablen
+   Vollarchivs der Prozentbalken. Portable Repository-Stände zeigen keinen
+   Prozentwert. Bei kleinen Archiven kann die Lesephase schon zwischen zwei
+   Anzeigenaktualisierungen enden. Für den Balkentest ein grösseres portables
+   Vollbackup verwenden; ein zusätzlicher tar.gz-Export zählt dafür nicht.
+3. Nach Abschluss **Prüfbericht anzeigen** wählen und Backup-ID sowie Prüfdatum
+   kontrollieren. Wurde bei einer Dateisicherung oder einem portablen Vollarchiv
+   erst die Vergleichsbasis angelegt, dieselbe Sicherung nochmals prüfen: Dieser
+   Lauf vergleicht ihren Inhalt mit der gespeicherten Basis.
+
+**Prüfbericht schliessen oder löschen?** Das Schliessen blendet nur die Ansicht
+aus. Einen gespeicherten Bericht oder die Vergleichsbasis einzeln zu löschen ist
+in der Oberfläche nicht vorgesehen. Speichert eine erneute Prüfung desselben
+Backups einen neuen Bericht, ersetzt er den bisherigen. **Backups → Löschen** nur
+verwenden, wenn die Sicherung selbst nicht mehr benötigt wird: Zusammen mit dem
+Backup werden seine Prüfbasis, sein Prüfbericht und persönliche Restore-Testeinträge
+bereinigt. Ein Bereinigungsfehler wird als Warnung gemeldet. Fehlerhinweise
+zurücksetzen oder Logs bereinigen löscht diese Prüfdaten nicht.
+
+**Navigation im aktuellen Entwicklungsstand:** Wähle bei einer Linux-Dateisicherung
+**Dateien**, um direkt zur Dateiansicht zu springen. **Öffnen** wechselt in das
+gewählte Verzeichnis, **Eine Ebene höher** zurück. **Ansicht schliessen** führt
+zur passenden Schaltfläche in der Backup-Liste zurück, wenn die Zeile noch
+vorhanden ist. Bei **Restore** erscheint die Vorbereitung zum gewählten Backup;
+dieser Klick startet keine Wiederherstellung. Neue Vorgänge zeigen den
+**Live-Status**, Prüfungen ihren Bericht und Fehler die zugehörige Meldung.
+Wenn du zwischenzeitlich woanders weiterliest, zieht dich eine verspätete
+Antwort nicht zurück. Ein Download bleibt ein Download ohne Ansichtswechsel.
 
 **Ab 1.2.2-beta:** Geladene Prüfergebnisse, Aktionsmeldungen,
 Restore-Vorschauen und der Live-Status lassen sich vollständig schliessen und

@@ -148,7 +148,7 @@ class WebSecurityTests(unittest.TestCase):
         self.assertIn('return settingsForm(item.form)', JS)
         self.assertIn('item.form === form', JS)
         self.assertIn("if (action === 'maintenance-preview' && !requireSaved()) return false", JS)
-        self.assertIn("(action === 'backup' || action === 'maintenance-preview') && !requireSaved()", JS)
+        self.assertIn("(action === 'backup' || action === 'maintenance-preview') && !requireSaved(intent)", JS)
         self.assertIn('#hostbackup-app .maintenance-card > summary', STYLE)
         self.assertIn('#hostbackup-app .maintenance-actions', STYLE)
 
@@ -339,7 +339,7 @@ class WebSecurityTests(unittest.TestCase):
         self.assertIn("document.addEventListener('input', onSettingChange)", JS)
         self.assertIn("document.addEventListener('change', onSettingChange)", JS)
         self.assertIn("updateDirty(initial, changed, 'stop_targets'", JS)
-        self.assertIn("function requireSaved()", JS)
+        self.assertIn("function requireSaved(intent)", JS)
         self.assertIn("function refreshCSRF()", JS)
         self.assertIn("X-CSRF-Token", JS)
         self.assertIn("updateDirty(initial, changed, name, controlState", JS)

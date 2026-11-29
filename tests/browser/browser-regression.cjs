@@ -135,14 +135,20 @@ assert.match(html,/name="include_runtime_logs" value="1" aria-describedby="runti
 assert.match(runtimeEnabledHtml,/name="include_runtime_logs" value="1" checked/,'Persisted explicit runtime opt-in is rendered unchanged');
 // Render the real optional panels with read-only backend fixtures. No restore,
 // filesystem mutation or real subprocess is possible in this test process.
-const selectionProgram=`BEGIN { $0='webfrontend/htmlauth/index.cgi'; require HostBackupFixture; require CGI; my $original=\\&CORE::GLOBAL::readpipe; no warnings 'redefine'; *CORE::GLOBAL::readpipe=sub { my ($command)=@_; if ($command =~ /'preflight-restore'/) { $?=0; return '{"status":"ok","checks":[],"warnings":[]}'; } if ($command =~ /'browse'/) { $?=0; return '{"items":[{"name":"hostname","path":"etc/hostname","type":"file","size":128}]}'; } return $original->(@_); }; *CGI::param=sub { return ($_[1] || '') =~ /^(?:restore_id|browse_id)$/ ? 'fixture-ok' : ''; }; } do './webfrontend/htmlauth/index.cgi'; die $@ if $@;`;
-let selectionHtml;
-if(process.platform==='win32')selectionHtml=execFileSync('C:/Program Files/Git/bin/bash.exe',['-s'],{cwd:repo,input:`PERL5LIB=${quote(perlLib)} LBPDATADIR=${quote(posix(temp))} REQUEST_METHOD=GET REMOTE_USER=fixture HTTP_USER_AGENT=fixture perl -e ${quote(selectionProgram)}\n`,encoding:'utf8'});
-else selectionHtml=execFileSync('perl',['-e',selectionProgram],{cwd:repo,env:{...process.env,PERL5LIB:perlLib,LBPDATADIR:temp,REQUEST_METHOD:'GET',REMOTE_USER:'fixture',HTTP_USER_AGENT:'fixture'},encoding:'utf8'});
-const verifySelectionProgram=selectionProgram.replace('*CGI::param=sub { return',"*CGI::param=sub { return 'verify-fixture.log' if ($_[1] || '') eq 'active_task'; return");
-let verifySelectionHtml;
-if(process.platform==='win32')verifySelectionHtml=execFileSync('C:/Program Files/Git/bin/bash.exe',['-s'],{cwd:repo,input:`PERL5LIB=${quote(perlLib)} LBPDATADIR=${quote(posix(temp))} REQUEST_METHOD=GET REMOTE_USER=fixture HTTP_USER_AGENT=fixture perl -e ${quote(verifySelectionProgram)}\n`,encoding:'utf8'});
-else verifySelectionHtml=execFileSync('perl',['-e',verifySelectionProgram],{cwd:repo,env:{...process.env,PERL5LIB:perlLib,LBPDATADIR:temp,REQUEST_METHOD:'GET',REMOTE_USER:'fixture',HTTP_USER_AGENT:'fixture'},encoding:'utf8'});
+const selectionProgram=`BEGIN { $0='webfrontend/htmlauth/index.cgi'; require HostBackupFixture; require CGI; require JSON::PP; my $params=JSON::PP::decode_json($ENV{SELECTION_QUERY}); my $original=\\&CORE::GLOBAL::readpipe; no warnings 'redefine'; *CORE::GLOBAL::readpipe=sub { my ($command)=@_; if ($command =~ /'preflight-restore'/) { $?=0; return '{"status":"ok","checks":[],"warnings":[]}'; } if ($command =~ /'browse'/) { $?=0; return $params->{path} ? '{"items":[{"name":"hostname","path":"etc/hostname","type":"file","size":128}]}' : '{"items":[{"name":"etc","path":"etc","type":"directory"}]}'; } return $original->(@_); }; *CGI::param=sub { return $params->{$_[1] || ''} || ''; }; } do './webfrontend/htmlauth/index.cgi'; die $@ if $@;`;
+const selectionPages=new Map();
+function selectionPage(params){
+  const key=JSON.stringify(params);
+  if(!selectionPages.has(key)){
+    const env={...process.env,SELECTION_QUERY:key,PERL5LIB:perlLib,LBPDATADIR:posix(temp),REQUEST_METHOD:'GET',REMOTE_USER:'fixture',HTTP_USER_AGENT:'fixture'};
+    selectionPages.set(key,process.platform==='win32'
+      ?execFileSync('C:/Program Files/Git/bin/bash.exe',['-s'],{cwd:repo,env,input:`perl -e ${quote(selectionProgram)}\n`,encoding:'utf8'})
+      :execFileSync('perl',['-e',selectionProgram],{cwd:repo,env,encoding:'utf8'}));
+  }
+  return selectionPages.get(key);
+}
+const selectionHtml=selectionPage({browse_id:'fixture-ok',restore_id:'fixture-ok'});
+const verifySelectionHtml=selectionPage({browse_id:'fixture-ok',restore_id:'fixture-ok',active_task:'verify-fixture.log'});
 assert.match(verifySelectionHtml,/data-active-task="verify-fixture.log"/,'Actual CGI must retain verification task IDs when navigating to file/restore views');
 function assertNoNestedFormMarkup(markup) {
   let depth=0;
@@ -208,7 +214,7 @@ let failSave=true, taskFinished=false, tokenNumber=0, postCount=0, htmlCount=0, 
 let overviewIssues=false, overviewMissingRecovery=false, reportRequests=0, taskPhase='copying';
 let failureNoticeVersion=1,acknowledgedFailureToken=null,failFailureAck=false,overviewDelay=0;
 const failurePosts=[];
-let panelFlowFixture=false,reportDelay=0,failPanelReport=false;
+let panelFlowFixture=false,reportDelay=0,failPanelReport=false,delayedNavigationRead=null;
 let containerIssueFixture=false;
 let integrityFixture=null;
 const integrityTask='verify-progress-fixture.log';
@@ -269,6 +275,9 @@ const server=http.createServer(async(req,res)=>{
       res.end(fs.readFileSync(file));return;
     }
     const action=url.searchParams.get('action');
+    if(delayedNavigationRead&&req.method==='GET'&&action===delayedNavigationRead.action){
+      const held=delayedNavigationRead;delayedNavigationRead=null;held.started();await held.gate;
+    }
     const verificationResponse=action==='verification-report'&&verificationReply?structuredClone(verificationReply):null;
     const verificationResponseError=action==='verification-report'&&verificationReadError;
     if(action==='verification-report')verificationGetRequests.push({method:req.method,backup_id:url.searchParams.get('backup_id')});
@@ -400,6 +409,7 @@ const server=http.createServer(async(req,res)=>{
     if(url.pathname==='/system/images/icons/loxberryhostbackup/icon_64.png'){res.writeHead(200,{'Content-Type':'image/png'});res.end(fs.readFileSync(path.join(repo,'icons/icon_64.png')));return;}
     if(url.pathname.startsWith('/system/')){res.writeHead(204);res.end();return;}
     let pageHtml=url.searchParams.get('fixture')==='verify'?verifySelectionHtml:url.searchParams.get('fixture')==='selection'?selectionHtml:url.searchParams.get('fixture')==='portable'?portableHtml:html;
+    if(url.searchParams.has('browse_id')||url.searchParams.has('restore_id'))pageHtml=selectionPage(Object.fromEntries(url.searchParams));
     // Mirror the CGI's separately tested active_task attribute for a persisted
     // failed task; the production markup, JS, CSS and poll protocol stay real.
     if(url.searchParams.get('fixture')==='container-issues')pageHtml=pageHtml.replace('data-active-task=""','data-active-task="'+task+'"');
@@ -423,6 +433,81 @@ async function configurationControls(page) {
   try { await page.locator('#stop-targets-list [name="stop_targets_loaded"]').waitFor({state:'attached'}); }
   catch (error) { throw new Error(error.message+'; stop-target state: '+JSON.stringify(await page.evaluate(()=>({status:document.querySelector('#stop-targets-status')?.textContent,list:document.querySelector('#stop-targets-list')?.innerHTML,saved:document.querySelector('#hostbackup-app')?.dataset.draftStops})))); }
   return page.evaluate(()=>Array.from(document.getElementById('settings-save-form').elements).filter(node=>node.name&&node.name!=='csrf_token').map(node=>[node.name,node.value,node.checked||false]));
+}
+// isVisible() alone let a regression through: the file list was rendered,
+// but its heading was below the viewport. Don't scroll locators into view here.
+async function checkDestinationNavigation(browser,base) {
+  const before=postCount;
+  for(const [view,width,height] of [['desktop',1440,1000],['mobile',390,844]]) {
+    const page=await browser.newPage({viewport:{width,height}});
+    const landed=async(id,withFocus=true)=>{
+      await page.waitForFunction(({id,withFocus})=>{
+        const node=document.getElementById(id);if(!node)return false;
+        const rect=node.getBoundingClientRect(),focused=node===document.activeElement||node.contains(document.activeElement);
+        return rect.height>0&&rect.top>=-4&&rect.top<innerHeight-36&&(!withFocus||focused);
+      },{id,withFocus},{timeout:8500}).catch(async err=>{throw new Error(view+' '+id+' landing: '+JSON.stringify(await page.evaluate(id=>({hash:location.hash,focus:document.activeElement.id,top:document.getElementById(id)?.getBoundingClientRect().top,scroll:scrollY}),id))+' '+err.message);});
+    };
+    try {
+      for(const [param,id,label] of [['browse_id','backup-browser','Dateien'],['restore_id','restore-panel','Restore']]){
+        await page.goto(base);const row=page.locator(backupRow),button=row.getByRole('button',{name:label,exact:true});
+        await button.focus();
+        await Promise.all([page.waitForURL(url=>url.searchParams.get(param)==='fixture-ok'),page.keyboard.press('Enter')]);
+        assert.equal(new URL(page.url()).hash,'#'+id);
+        await landed(id);await page.locator('#backup-list-body [name="browse_id"]').first().waitFor({state:'attached'});await landed(id);
+        if(param==='browse_id'){
+          const open=page.locator('#backup-browser').getByRole('link',{name:'Öffnen'});
+          await Promise.all([page.waitForURL(url=>url.searchParams.get('path')==='etc'),open.click()]);
+          await landed(id);assert.match(await page.locator('#backup-browser table').innerText(),/hostname/);
+          await Promise.all([page.waitForURL(url=>!url.searchParams.get('path')),page.getByRole('link',{name:'Eine Ebene höher'}).click()]);
+          await landed(id);
+        }
+        await page.locator('[data-close-view="'+id+'"]').click();
+        await page.waitForFunction(({param})=>{
+          const btn=document.activeElement,form=btn?.closest('form');
+          if(btn?.tagName!=='BUTTON'||form?.elements.namedItem(param)?.value!=='fixture-ok')return false;
+          const r=btn.getBoundingClientRect();return r.top>=-2 && r.bottom<=innerHeight+2;
+        },{param},{timeout:8500});
+      }
+      // Native fragment links are real destinations, even without JavaScript.
+      const native=await browser.newPage({viewport:{width,height},javaScriptEnabled:false});
+      try {
+        await native.goto(base+'?browse_id=fixture-ok#backup-browser');
+        await native.getByRole('link',{name:'Öffnen'}).click();
+        const heading=await native.locator('#backup-browser h3').boundingBox();
+        assert.ok(heading&&heading.y>=-2&&heading.y<height-30,'Native directory heading in viewport');
+        await native.getByRole('link',{name:'Eine Ebene höher'}).click();
+        assert.equal(new URL(native.url()).hash,'#backup-browser');
+      } finally {await native.close();}
+      receipts.push(view+': real backup row GETs, directory/parent links, native fallback and restore land at the result; closing returns to the selected row without a write');
+      // Navigation and AJAX can finish out of order on a slow NAS. Hold the
+      // actual requests until the user deliberately moves to another section.
+      for(const action of ['backup-list','storage-info']) {
+        let release,requested;
+        const gate=new Promise(r=>release=r),started=new Promise(r=>requested=r);
+        delayedNavigationRead={action,started:requested,gate};
+        try {
+          if(action==='backup-list') {
+            await page.goto(base+'?browse_id=fixture-ok#backup-browser',{waitUntil:'domcontentloaded'});
+            await landed('backup-browser');
+          } else {
+            await page.locator('#overview-details').evaluate(node=>node.open=true);
+            await page.locator('[data-load-action="storage-info"]').click();
+          }
+          await started;
+          await page.locator('.section-shortcuts a[href="#backup-settings"]').click();
+          await landed('backup-settings');
+          const response=page.waitForResponse(r=>new URL(r.url()).searchParams.get('action')===action);
+          release();await (await response).finished();
+          if(action==='backup-list') await page.locator('#backup-list-body [name="browse_id"]').first().waitFor({state:'attached'});
+          else await page.locator('#operation-result').waitFor({state:'visible'});
+          await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+          await landed('backup-settings');
+        } finally {release();delayedNavigationRead=null;}
+      }
+      receipts.push(view+': delayed initial list and report replies do not take focus or scroll away from a newer explicit destination');
+    } finally {await page.close();}
+  }
+  assert.equal(postCount,before,'Opening files, navigating folders and opening restore never writes or executes a restore');
 }
 async function checkListExperience(browser,base) {
   const render = (raw) => {
@@ -1100,6 +1185,15 @@ async function checkActionWiring(browser,base) {
     if(cancel){await button.click();assert.equal(dialogs,beforeDialogs+1,action+' requests a real confirmation');assert.equal(wiredRequests.length,before,action+' cancellation sends no POST');acceptDialog=true;return;}
     const response=page.waitForResponse(reply=>reply.request().method()==='POST'&&new URL(reply.url()).searchParams.get('action')===action);
     await Promise.all([response,button.click()]);await page.waitForFunction(()=>!Array.from(document.querySelectorAll('form')).some(node=>node.getAttribute('aria-busy')==='true'));
+    // A rendered but off-screen result is not enough. Check the visible heading
+    // for each family of actions, without scrolling to it from the test.
+    if(action!=='import-config'||!configImportSuccess){
+      const destination=Object.hasOwn(startedTasks,action)?'task-monitor':/^(maintenance-preview|maintenance-run|runtime-cleanup-run)$/.test(action)?'operation-result':'action-feedback';
+      await page.waitForFunction(id=>{
+        const n=document.getElementById(id),b=n.getBoundingClientRect();
+        return !n.hidden&&b.top>=-4&&b.top<innerHeight-24&&(document.activeElement===n||n.contains(document.activeElement));
+      },destination,{timeout:6000});
+    }
     assert.equal(wiredRequests.length,before+1);assert.equal(wiredRequests.at(-1).action,action);return wiredRequests.at(-1).params;
   }
   try {
@@ -1175,7 +1269,7 @@ async function checkActionWiring(browser,base) {
     receipts.push('Config/export/log/diagnostics download controls produce actual attachments without navigation; log-follow returns the log viewport to its end');
     await page.locator('[name="settings_file"]').setInputFiles({name:'fixture-settings.json',mimeType:'application/json',buffer:Buffer.from('{}')});await page.locator('#backup-root-input').fill('/fixture/import-draft');
     await submit('import-config',null,true);await submit('import-config');assert.match(await page.locator('#action-feedback').textContent(),/Absichtlicher Import-Testfehler/);assert.equal(await page.locator('#backup-root-input').inputValue(),'/fixture/import-draft');
-    await page.locator('#backup-root-input').fill('/fixture/backup');configImportSuccess=true;const navigated=page.waitForURL(base);await submit('import-config');await navigated;
+    await page.locator('#backup-root-input').fill('/fixture/backup');configImportSuccess=true;const navigated=page.waitForURL(base+'#backup-settings');await submit('import-config');await navigated;
     await page.waitForLoadState('domcontentloaded');await page.locator('#stop-targets-list [name="stop_targets_loaded"]').waitFor({state:'attached'});
     receipts.push('Configuration import respects cancellation with unsaved edits, preserves draft after failure and navigates only after explicit successful replacement');
   } finally {actionWiring=false;verificationMode='available';configImportSuccess=false;overviewIssues=false;stopTargetsRich=false;taskFinished=previousFinished;await page.close();}
@@ -1546,8 +1640,9 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     const base='http://127.0.0.1:'+server.address().port+'/';
     const launch={headless:true};if(process.env.HOSTBACKUP_BROWSER_EXECUTABLE)launch.executablePath=process.env.HOSTBACKUP_BROWSER_EXECUTABLE;
     browser=await chromium.launch(launch);
-    if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','integrity-progress','integrity-report','list-experience'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
+    if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','integrity-progress','integrity-report','list-experience','destinations'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
       if(process.env.HOSTBACKUP_BROWSER_FOCUS==='actions'){await checkActionWiring(browser,base);const afterImport=await browser.newPage();await afterImport.close();}
+      else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='destinations')await checkDestinationNavigation(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='stops')await checkStopTargets(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='list-experience')await checkListExperience(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='runtime')await checkRuntimeLogs(browser,base);
@@ -2021,6 +2116,7 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     await checkIntegrityProgress(browser,base);
     await checkIntegrityReport(browser,base);
     await checkListExperience(browser,base);
+    await checkDestinationNavigation(browser,base);
     await checkWatchdogPreflight(browser,base);
     await checkDockerPreflight(browser,base);
     assert.deepEqual(errors,[]);

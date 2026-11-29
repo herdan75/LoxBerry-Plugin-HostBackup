@@ -15,6 +15,10 @@ validiert werden.
 
 ## [Unreleased]
 
+- Nach einem Klick auf Dateien, Restore oder eine Prüfung direkt die gewünschte
+  Ansicht zeigen, auch wenn die Backup-Liste noch lädt. Beim Schliessen
+  möglichst zum auslösenden Button zurückkehren; verspätete Antworten und
+  Hintergrundaktualisierungen unterbrechen die neue Auswahl nicht.
 - Monatsplanung: Auch bei mehreren gewählten Tagen (z. B. 29. und 31.) den
   vorgesehenen Ersatztermin am Monatsende ausführen.
 - Web-Restore: Vorschau an Backup, Ziel und Volume-Zuordnung binden.

@@ -333,6 +333,9 @@ sub redirect_with {
   }
   my $uri = page_url_without_query();
   $uri .= '?' . join('&', @parts) if @parts;
+  # Native form navigation needs an actual URL fragment, not a JS-only hint.
+  # Only point at the monitor if the server returned a task to display.
+  $uri .= length($params{active_task} // '') ? '#task-monitor' : '#server-action-notice';
   json_response({ ok => JSON::PP::true, redirect => $uri, message => (notice_text($params{msg} || '') || 'Aktion abgeschlossen.') }) if $ajax_request;
   print redirect(-uri => $uri);
   exit;
@@ -1324,6 +1327,9 @@ my $cfg_root_permission_ack = checked_attr($config->{root_permission_ack});
 
 my $cfg_schedule_time = escapeHTML($config->{schedule_time} || '02:00');
 my $active_task_attr = escapeHTML($active_task);
+my $native_task_info = length($active_task_attr)
+  ? qq{<noscript><p>Ausgewählter Vorgang: <code>$active_task_attr</code>. Für die laufende Statusanzeige bitte JavaScript aktivieren.</p></noscript>}
+  : '';
 my $config_action_disabled = $config_loaded ? '' : ' disabled aria-disabled="true"';
 
 my $cfg_mode = $config->{schedule_mode} || 'daily';
@@ -1796,14 +1802,14 @@ $active_task_hidden
       my $browse_action = $is_repository ? '' : $is_portable
         ? qq{<span class="pending-action">Dateiansicht bei portablen Vollarchiven nicht verf&uuml;gbar</span>$info_browse}
         : qq{
-<form data-ajax="false" method="get" class="inline-form" data-return-anchor="backup-browser">
+<form data-ajax="false" method="get" class="inline-form" data-return-anchor="backup-browser" action="#backup-browser">
 <input data-role="none" type="hidden" name="browse_id" value="$id">
 $active_task_hidden
 <button data-role="none" type="submit">Dateien</button>$info_browse
 </form>
 };
       my $restore_action = qq{
-<form data-ajax="false" method="get" class="inline-form" data-return-anchor="restore-panel">
+<form data-ajax="false" method="get" class="inline-form" data-return-anchor="restore-panel" action="#restore-panel">
 <input data-role="none" type="hidden" name="restore_id" value="$id">
 $active_task_hidden
 <button data-role="none" type="submit">Restore</button>$info_restore
@@ -2085,11 +2091,12 @@ $preflight_accept_control
 HTML
 
 if ($message) {
-  print qq{<section class="notice ok">$message</section>};
+  my $anchor = $error ? '' : ' id="server-action-notice" tabindex="-1"';
+  print qq{<section class="notice ok"$anchor>$message</section>};
 }
 
 if ($error) {
-  print qq{<section class="notice error"><pre>$error</pre></section>};
+  print qq{<section class="notice error" id="server-action-notice" tabindex="-1"><pre>$error</pre></section>};
 }
 
 if (!$config_loaded) {
@@ -2170,9 +2177,10 @@ $csrf_html
 </div>
 </section>
 
-<section class="panel task-monitor" id="task-monitor" data-active-task="$active_task_attr">
+<section class="panel task-monitor" id="task-monitor" data-active-task="$active_task_attr" tabindex="-1">
 <div class="task-monitor-header"><h2>Live-Status</h2><span class="task-state state-running" id="task-state">Kein laufender Task ausgewählt</span><button data-role="none" type="button" id="task-monitor-toggle" aria-controls="task-monitor-content" aria-expanded="true">Live-Status ausblenden</button></div>
 <div class="panel-content" id="task-monitor-content">
+$native_task_info
 <label class="task-history-label"><span>Aktuelle und letzte Vorgänge</span><select data-role="none" id="task-history"><option value="">Noch kein Vorgang ausgewählt</option></select></label>
 <div class="task-actions">
 <span class="task-heartbeat" id="task-heartbeat">Nach einem gestarteten Backup werden hier Status und Log angezeigt.</span>
@@ -2640,14 +2648,14 @@ if ($browse_id) {
 
   print qq{
 <button data-role="none" type="button" data-show-view="backup-browser" aria-controls="backup-browser" aria-expanded="false" hidden>Dateiansicht wieder anzeigen</button>
-<div class="subpanel" id="backup-browser">
+<div class="subpanel" id="backup-browser" tabindex="-1" role="region" aria-labelledby="backup-browser-heading">
 <div class="detail-header">
-<h3>Dateien in Backup <code>$safe_browse_id</code></h3>
+<h3 id="backup-browser-heading">Dateien in Backup <code>$safe_browse_id</code></h3>
 <a data-ajax="false" data-skip-scroll-save="1" data-close-view="backup-browser" class="button-link" href="$close_browse_url">Ansicht schliessen</a>
 </div>
 <p>Pfad: <code>$safe_browse_path</code></p>
 <details><summary>Datei oder Ordner getrennt wiederherstellen $action_help{'restore-files'}</summary>
-<form data-ajax="false" method="post" class="partial-restore-form">$csrf_html
+<form data-ajax="false" method="post" class="partial-restore-form" action="#server-action-notice">$csrf_html
 <input data-role="none" type="hidden" name="action" value="restore-files"><input data-role="none" type="hidden" name="backup_id" value="$safe_browse_id">
 <label><span>Pfad innerhalb des Backups, ohne führenden Schrägstrich</span><input data-role="none" type="text" name="path" required placeholder="etc/hostname"></label>
 <label><span>Bestehendes Zielverzeichnis</span><input data-role="none" type="text" name="destination" required placeholder="/media/usb/Daten/Wiederherstellung"></label>
@@ -2664,7 +2672,7 @@ if ($browse_id) {
       pop @parts;
       my $parent = join '/', @parts;
       my $parent_url = url_with_active_task(browse_id => $browse_id, path => $parent) . '#backup-browser';
-      print qq{<p><a href="$parent_url">Eine Ebene höher</a></p>};
+      print qq{<p><a data-ajax="false" href="$parent_url">Eine Ebene höher</a></p>};
     }
 
     print qq{
@@ -2689,7 +2697,7 @@ if ($browse_id) {
 
       if (($item->{type} || '') eq 'directory') {
         my $url = url_with_active_task(browse_id => $browse_id, path => $path) . '#backup-browser';
-        $open = qq{<a href="$url">Öffnen</a>};
+        $open = qq{<a data-ajax="false" href="$url">Öffnen</a>};
       }
 
       print qq{
@@ -2736,8 +2744,8 @@ if ($restore_id) {
 
   print qq{
 <button data-role="none" type="button" data-show-view="restore-panel" aria-controls="restore-panel" aria-expanded="false" hidden>Restore-Auswahl wieder anzeigen</button>
-<section class="panel restore-panel" id="restore-panel">
-<h2>Restore</h2>
+<section class="panel restore-panel" id="restore-panel" tabindex="-1" aria-labelledby="restore-panel-heading">
+<h2 id="restore-panel-heading">Restore</h2>
 <fieldset class="backup-content">
 <legend>Wiederherstellung vorbereiten</legend>
 <p>Restore nur in Rescue-/Testumgebung verwenden.</p>
@@ -2787,10 +2795,14 @@ if ($restore_id) {
   my $safe_plan = escapeHTML($restore_plan);
   my $plan_state = length($safe_plan) ? ' open' : ' hidden';
   my $plan_text_state = length($safe_plan) ? '' : ' hidden';
+  my $plan_notice = 'Vor dem Start die Vorschau für das ausgewählte Ziel prüfen.';
+  if ($q->request_method eq 'POST' && $action eq 'restore-backup' && $q->param('restore_preview_only')) {
+    $plan_notice = $error || 'Vorschau erstellt. Bitte die Angaben unten prüfen. Es wurde kein Restore gestartet.';
+  }
 
   print qq{
 <section class="inline-notice warning">Achtung: Ein Restore kann das aktuelle System &uuml;berschreiben und sollte nur mit einem gepr&uuml;ften Backup durchgef&uuml;hrt werden.</section>
-<form data-ajax="false" method="post" class="restore-start-form">
+<form data-ajax="false" method="post" class="restore-start-form" action="#server-action-notice">
 $csrf_html
 <input data-role="none" type="hidden" name="action" value="restore-backup">
 <input data-role="none" type="hidden" name="backup_id" value="$safe_restore_id">
@@ -2801,8 +2813,8 @@ $degraded_confirmation
 <p class="muted">Mit / wird das aktuelle System wiederhergestellt. Für einen vorbereiteten Offline-Datenträger dessen Einhängepfad eintragen. Separate Daten-Volumes werden nur mit ausdrücklicher Zuordnung wiederhergestellt.</p>
 <details><summary>Volume-Zuordnung für zusätzliche Datenträger $action_help{'restore-volumes'}</summary><label><span>Zuordnung als JSON-Liste; leer lassen mit []</span><textarea data-role="none" name="restore_volume_map" rows="3">$safe_map</textarea></label><p class="muted">Beispiel: [&#123;&quot;source&quot;:&quot;/media/usb/Daten&quot;,&quot;destination&quot;:&quot;/mnt/recovery-root/media/usb/Daten&quot;&#125;]. Beide Ziele müssen bereits eingehängt beziehungsweise angelegt sein.</p></details>
 <span class="action-with-help"><button data-role="none" type="button" data-restore-preview>Restore-Vorschau erstellen</button>$action_help{'restore-preview'}</span>
-<noscript><button type="submit" name="restore_preview_only" value="1" formnovalidate>Vorschau ohne JavaScript erstellen</button></noscript>
-<p id="restore-plan-notice" class="muted" role="status">Vor dem Start die Vorschau für das ausgewählte Ziel prüfen.</p>
+<noscript><button type="submit" name="restore_preview_only" value="1" formnovalidate formaction="#restore-plan-notice">Vorschau ohne JavaScript erstellen</button></noscript>
+<p id="restore-plan-notice" class="muted" role="status" tabindex="-1">$plan_notice</p>
 <details id="restore-plan-details" class="restore-plan-details"$plan_state><summary>Restore-Vorschau</summary><pre id="restore-plan-output" class="terminal"$plan_text_state>$safe_plan</pre></details>
 <label>
 <span>Backup-ID zur Sicherheitsbestätigung eingeben</span>
