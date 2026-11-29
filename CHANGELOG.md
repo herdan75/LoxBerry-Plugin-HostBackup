@@ -3,24 +3,25 @@
 Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei
 dokumentiert.
 
-Die stabile Freigabe 1.2.5 vom 14.11.2026 übernimmt die Programmlogik der
-veröffentlichten Vorabversion 1.2.5-beta unverändert. Tag-Pipeline und öffentliches
-stabiles ZIP sind erfolgreich geprüft. Beide Kanaldateien werden mit diesem
-Stand auf das stabile Paket umgestellt; die anschliessende Live-Kanalprüfung und
-Branch-CI werden separat beim GitHub-Release dokumentiert.
-Frühere Versionen bleiben als historische Einträge erhalten.
+Aktuelle Vorabversion: 1.2.6-beta (29.11.2026). Die stabile Version bleibt
+1.2.5 (14.11.2026). Frühere Versionen bleiben als historische Einträge erhalten.
 Die LoxBerry-Pluginseite wird separat gepflegt.
 Restore-Funktionen sollten weiterhin zuerst in einer Test- oder Rescue-Umgebung
 validiert werden.
 
-## [Unreleased]
+## [1.2.6-beta] - 2026-11-29
+
+- Interne Pluginversion `1.2.6`, Tag `v1.2.6-beta`, Paket
+  `LoxBerryHostBackup_1.2.6.zip`. Nur der Vorabkanal ist für die Umstellung
+  nach Prüfung des öffentlichen Downloads vorgesehen; der reguläre Kanal bleibt
+  unverändert bei 1.2.5. [Release Notes](docs/RELEASE-1.2.6-beta.md).
 
 - Live-Status für Vollbackups und inkrementelle Sicherungen: Dezenter
   Aktivitätspunkt bei neuer Rückmeldung; ein Balken erscheint nur für einen
   Arbeitsschritt mit festem Umfang. Quellenauswahl, Linux-Dateikopie und
   portable Sicherungen verwenden Zähler aus dem laufenden Vorgang – ohne
-  zusätzlichen Dateiscan oder geschätzten Gesamtfortschritt.
-
+  zusätzlichen Dateiscan oder geschätzten Gesamtfortschritt. Bleibt eine
+  Statusabfrage hängen, wird ein veralteter Fortschrittsbalken dennoch ausgeblendet.
 - Im geöffneten Prüfbericht lässt sich nach Rückfrage nur dieser Bericht
   löschen. Backup, Vergleichsbasis, Abschlussprüfung und persönliche
   Restore-Testeinträge bleiben erhalten. Eine inzwischen neuere Berichtsversion
@@ -78,9 +79,10 @@ validiert werden.
   Protokolle, Aufgabenstatus, Prüfberichte und offene Dienst-Wiederanläufe bleiben
   erhalten. Neue Fehlervorgänge werden weiterhin angezeigt.
 - Regressionstests für Spezialdateien, die vollständige Verifizierungs-Aufrufkette
-  und das dauerhafte Bestätigen der Fehleranzeige ergänzen. Noch nicht veröffentlicht.
-  Lokale Ergebnisse und offene Linux-/Live-Nachweise:
-  [Prüfnachweis](docs/VALIDATION-verification-and-error-notice.md).
+  und das dauerhafte Bestätigen der Fehleranzeige ergänzen. Die Prüfnachweise zu
+  [Spezialdateien und Fehleranzeige](docs/VALIDATION-verification-and-error-notice.md)
+  sowie [Meldungen und Fortschritt](docs/VALIDATION-ui-notices-progress.md)
+  beziehen sich auf die jeweils angegebenen Entwicklungsstände.
 
 ## [1.2.5] - 2026-11-14
 

@@ -1,18 +1,33 @@
 # LoxBerry Host Backup
 
-**Stabile Version 1.2.5 · Veröffentlicht am 14.11.2026.**
+**Stabile Version: 1.2.5 (14.11.2026) · Vorabversion: 1.2.6-beta (29.11.2026).**
+
 Dateibasiertes Host-Backup und Restore für LoxBerry, Docker und Linux-Dienste:
 lokale und portable NAS-Sicherungen, Vollbackups, platzsparende Sicherungsstände,
 Zeitplanung, Datenquellenauswahl und Integritätsprüfung.
 
-Die unveränderte Programmlogik aus **1.2.5-beta** ist als reguläres Release
-**1.2.5** unter dem Tag `v1.2.5` veröffentlicht. Die Tag-Pipeline und das öffentlich
-heruntergeladene ZIP sind geprüft. Beide Kanaldateien verweisen auf dieses stabile
-Paket; Nachlauf-CI und Live-Kanalprüfung werden getrennt beim GitHub-Release belegt.
-Die interne Pluginversion bleibt numerisch **1.2.5**.
-[Download und Update](#installation) ·
-[Release Notes 1.2.5](docs/RELEASE-1.2.5.md) ·
-[Historische Vorabversion 1.2.5-beta](docs/RELEASE-1.2.5-beta.md) · [Versionsverlauf](CHANGELOG.md)
+[Download und Update](#installation) · [Release Notes 1.2.6-beta](docs/RELEASE-1.2.6-beta.md) ·
+[Stabiles Release 1.2.5](docs/RELEASE-1.2.5.md) · [Versionsverlauf](CHANGELOG.md)
+
+## Neu in 1.2.6-beta
+
+- **Live-Status:** Bei Vollbackups, inkrementellen Sicherungen und Inhaltsprüfungen
+  zeigt ein Punkt neue Aktivität an. Prozentwerte gibt es nur für einen Schritt mit
+  bekanntem Umfang. Bleibt eine Rückmeldung aus, verschwindet der Fortschrittsbalken
+  auch bei hängender Statusabfrage. 100 % eines Schritts bedeutet nicht «Backup fertig».
+- **Inhaltsprüfung und Prüfbericht:** Bei Linux-Spezialdateien werden Typ und
+  Metadaten geprüft, ohne FIFOs, Sockets oder Gerätedateien als Datenstrom zu öffnen.
+  Der letzte Prüfbericht lässt sich aus dem Live-Status öffnen und nach Bestätigung
+  einzeln löschen. Backup und Prüfbasis bleiben erhalten. Import und Restore
+  behalten ihre strengeren Regeln.
+- **Planung und Restore:** Mehrere gewählte Monatstage nutzen bei kurzen Monaten
+  den vorgesehenen Ersatztermin. Änderungen an Backup, Restore-Ziel oder
+  Volume-Zuordnung erfordern vor dem Start eine neue Vorschau – auch ohne JavaScript.
+- **Bedienung und Fehlermeldungen:** Aktionen führen zum gewählten Backup, Bericht
+  oder Live-Status. Der letzte Fehlerhinweis lässt sich bestätigen, ohne Protokolle
+  zu löschen oder offene Dienst-Wiederanläufe auszublenden. Unterbrochene Exporte,
+  nicht lesbare Backup-Listen und nicht ermittelbarer Zielspeicher werden als solche
+  angezeigt. Der reguläre Updatekanal bleibt bei **1.2.5**.
 
 ## Neu in 1.2.5
 
@@ -92,11 +107,8 @@ alle fünf Minuten eine Mail. Keine zusätzlichen Sicherungsmodi.
 > flüchtige LoxBerry-Diagnoseprotokolle sind ohne ausdrückliche Freigabe aus.
 > Nach dem Update Stop-Auswahl kontrollieren, speichern, **Nächstes Backup prüfen**
 > ausführen und ein manuelles Backup samt Wiederanlauf kontrollieren.
-> Die veröffentlichte **1.2.5-beta** und manuelle Testpakete mit Version **1.2.5**
-> erhalten keinen numerischen Versionssprung. Der Teststand `da034bd` und die
-> veröffentlichte Beta haben dieselbe Programmlogik; ein erneutes Funktionsupdate
-> ist für diese Stände nicht nötig. Bei einem älteren oder unbekannten Teststand
-> das endgültige stabile ZIP manuell darüber installieren.
+> Wer bei der stabilen Version bleiben möchte, benötigt **1.2.6-beta** nicht.
+> Die Beta trägt intern die numerische Pluginversion **1.2.6**.
 
 > [!IMPORTANT]
 > **Erst Einstellungen speichern, dann sichern.** Automatische Backups verwenden
@@ -252,6 +264,13 @@ Siehe [Offline-Wiederherstellung](docs/PORTABLE-REPOSITORY.md#offline-wiederhers
 
 ## Aktueller Validierungsstand
 
+Die [Release Notes für 1.2.6-beta](docs/RELEASE-1.2.6-beta.md) grenzen die
+Prüfung der Beta von früheren Testständen ab. Linux-, CIFS-, Browser- und
+Paketprüfungen sind kein Nachweis für einen vollständigen Restore auf
+LoxBerry-/DietPi-Hardware. Die nachfolgenden Zahlen gelten für frühere Versionen.
+
+### Frühere Prüfstände
+
 Die unverändert übernommene Programmbasis für **1.2.5**, Commit `da034bd`, bestand die
 [GitHub-Prüfung 41189024061](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/41189024061):
 874 Tests in der Hauptsuite mit zehn zunächst ausgelassenen, später separat
@@ -271,8 +290,6 @@ Branch-CI bleiben separate Nachweise; die endgültigen Belege stehen in den
 [GitHub-Release](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.5).
 Die positive Anwender-Rückmeldung und das Ausbleiben weiterer gemeldeter Probleme
 sind keine allgemeine Hardware- oder vollständige System-Restore-Abnahme.
-
-### Frühere Prüfstände
 
 Die Programmbasis von 1.2.4, Commit `62c13f4`, bestand die
 [GitHub-Prüfung 39995108339](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/39995108339):
@@ -389,7 +406,8 @@ Prüfsumme, Testumfang und getrennten Feed-Nachweis nennen die
 1. In der LoxBerry-Pluginverwaltung nach Updates suchen oder das unten verlinkte
    Plugin-ZIP unter **Plugins > Plugin installieren** hochladen.
    Das stabile Release **1.2.5** benötigt keine zugelassenen Vorabversionen.
-   Regulärer und Vorabversionskanal sind auf dasselbe stabile Paket ausgerichtet.
+   Wer **1.2.6-beta** über die Updatesuche erhalten möchte, muss Vorabversionen
+   zulassen. Der Vorabkanal wird erst nach Prüfung des öffentlichen Beta-ZIPs umgestellt.
 2. Nach der Installation die Plugin-Oberfläche öffnen und bei Neuinstallationen
    die Root-Freigabe bewusst bestätigen.
 3. Backup-Ziel auf einem separaten Datenträger, Sicherungsverfahren, Quellen,
@@ -403,7 +421,7 @@ LoxBerry-Kopfzeile mit Haus-Symbol und Menü bleibt sichtbar, sodass jederzeit
 zur LoxBerry-Administration gewechselt werden kann.
 
 [**Stabile Version 1.2.5 herunterladen**](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.5/LoxBerryHostBackup_1.2.5.zip)
-· [Bisheriges Vorabpaket 1.2.5-beta](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.5-beta/LoxBerryHostBackup_1.2.5.zip)
+· [Vorabversion 1.2.6-beta herunterladen](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.6-beta/LoxBerryHostBackup_1.2.6.zip)
 · [Bisherige stabile Version 1.2.4](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.4/LoxBerryHostBackup_1.2.4.zip)
 
 Der stabile Download wurde öffentlich ohne Anmeldung erfolgreich geprüft.
@@ -411,11 +429,11 @@ Der stabile Download wurde öffentlich ohne Anmeldung erfolgreich geprüft.
 Ein GitHub-Konto ist für den Release-Download nicht nötig. Nur Downloads aus
 GitHub Actions sind äussere Artefakt-ZIPs, aus denen das innere Plugin-ZIP
 zuerst entpackt werden muss. Freigabe- und Prüfnachweise stehen in den
-[Release Notes 1.2.5](docs/RELEASE-1.2.5.md); die früheren Nachweise stehen in den
-[Beta-Release-Notes](docs/RELEASE-1.2.5-beta.md). Ältere Downloads bleiben unverändert
+[Release Notes zur Beta](docs/RELEASE-1.2.6-beta.md) und in den
+[Release Notes zu 1.2.5](docs/RELEASE-1.2.5.md). Ältere Downloads bleiben unverändert
 in der [Release-Historie](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases).
 
-### Update auf 1.2.5
+### Update auf 1.2.6-beta oder 1.2.5
 
 Einstellungen exportieren, bewährte Backups behalten und laufende Aufgaben
 beenden lassen. Das Update direkt über die bestehende Installation ausführen,
@@ -423,18 +441,15 @@ beenden lassen. Das Update direkt über die bestehende Installation ausführen,
 Installation weiterhin vorübergehend sperren. Keinen zweiten Installationsversuch
 parallel zu einem noch laufenden alten starten.
 
-Programmversion, Release-Tag und Paket lauten
-`1.2.5`, `v1.2.5` und `LoxBerryHostBackup_1.2.5.zip`.
-Die automatische Installation hängt von der persönlichen Update-Einstellung ab.
-Für ältere Installationen einschliesslich 1.2.4 ist dies eine höhere
-Pluginversion. Wer bereits die veröffentlichte **1.2.5-beta** oder ein manuelles
-Testpaket mit interner Version **1.2.5** installiert hat, bekommt keinen numerischen
-Versionssprung. Die Beta und der geprüfte Teststand `da034bd` verwenden dieselbe
-Programmlogik; für sie ist kein erneutes Funktionsupdate nötig. Die stabile
-Freigabe zieht Dokumentation, Kanalmetadaten und zugehörige Tests nach, nicht
-die Laufzeitdateien. Das gesamte ZIP ist deshalb nicht zwangsläufig bytegleich.
-Bei einem älteren oder unbekannten Teststand das endgültige stabile
-ZIP manuell darüber installieren.
+- **Vorabversion:** Tag `v1.2.6-beta`, Pluginversion `1.2.6`, Paket
+  `LoxBerryHostBackup_1.2.6.zip`. Gegenüber 1.2.5 ist dies ein Versionssprung.
+  Wer bereits ein manuelles Paket mit interner Version 1.2.6 verwendet, kann
+  das Beta-ZIP direkt darüber installieren; es gibt dann keinen Versionssprung.
+- **Stabile Version:** Tag `v1.2.5`, Pluginversion `1.2.5`, Paket
+  `LoxBerryHostBackup_1.2.5.zip`. Sie entspricht in der Programmlogik der
+  veröffentlichten **1.2.5-beta** und dem geprüften Teststand `da034bd`.
+  Bei einem älteren oder unbekannten manuellen 1.2.5-Teststand das endgültige
+  stabile ZIP direkt darüber installieren.
 
 Backup-Ziel, Sicherungsverfahren, Quellenregeln, Ausschlüsse, Zeitplan und
 Wiederanlauf-Nachweise bleiben erhalten. Vorhandene Backups werden nicht in ein
@@ -1144,7 +1159,7 @@ nach dem Backup aufzuräumen.
 
 ## Live-Status
 
-**Entwicklungsstand:** Über die Sprunglinks im Seitenkopf gelangst du direkt zu
+**Ab 1.2.6-beta:** Über die Sprunglinks im Seitenkopf gelangst du direkt zu
 Übersicht, Live-Status, Backups oder Einstellungen. Bei einem bestätigten aktiven
 Backup führt die Liste zum Fortschritt statt zur Bereinigung. Ist die Liste
 vorübergehend nicht lesbar, kannst du sie erneut laden; ein noch angezeigter
@@ -1163,7 +1178,7 @@ seinen Zustand nicht. Das Aufklappen startet keine Prüfung. Der letzte
 protokollierte Fehler und offene Dienst-Wiederanläufe bleiben auch bei
 geschlossenem Detailbereich sichtbar.
 
-**Vollbackups und inkrementelle Backups (Entwicklungsstand):** Direkt über dem
+**Vollbackups und inkrementelle Backups (ab 1.2.6-beta):** Direkt über dem
 Live-Log siehst du, was die Sicherung gerade tut. Beim Erfassen der Datenquellen
 zeigt sie die bereits erfassten Einträge. Solange der Gesamtumfang unbekannt ist,
 hellt ein kleiner Punkt bei neuer Aktivität kurz auf. Er bleibt ruhig, wenn kein
@@ -1180,13 +1195,13 @@ Bytes ohne geschätzten Gesamtwert angezeigt. **100 % eines Schritts bedeutet
 nicht «Backup fertig»**: Dafür ist der Abschlussstatus massgebend. Die Anzeige
 benötigt keinen zusätzlichen Dateiscan. Ausblenden stoppt die Sicherung nicht.
 
-**Unveröffentlichter Entwicklungsstand:** Mit **Hinweis zurücksetzen** lässt sich
+**Ab 1.2.6-beta:** Mit **Hinweis zurücksetzen** lässt sich
 die Meldung zum letzten protokollierten Fehler dauerhaft bestätigen. Das löscht
 keine Protokolle und erklärt keinen fehlgeschlagenen Vorgang für erfolgreich.
 Ein neuer Fehler erscheint wieder; offene Dienst-Wiederanläufe bleiben unabhängig
 davon sichtbar und müssen weiterhin geklärt werden.
 
-Im unveröffentlichten Entwicklungsstand erscheinen Aktionsmeldungen als Klartext
+Ab 1.2.6-beta erscheinen Aktionsmeldungen als Klartext
 statt interner Kennungen wie `task_started`. Die Integritätsprüfung zeigt direkt
 im **Live-Status** ihre Prüfphase sowie tatsächlich gelesene Bytes und vollständig
 gehashte Dateiinhalte. Mehrere Hardlinks auf denselben Inhalt werden dabei nur
@@ -1240,7 +1255,7 @@ Backup am eingestellten Ziel reicht; seine Daten müssen dafür nicht geändert 
    erst die Vergleichsbasis angelegt, dieselbe Sicherung nochmals prüfen: Dieser
    Lauf vergleicht ihren Inhalt mit der gespeicherten Basis.
 
-**Nur den Prüfbericht löschen (Entwicklungsstand):** Öffne **Prüfbericht anzeigen**
+**Nur den Prüfbericht löschen (ab 1.2.6-beta):** Öffne **Prüfbericht anzeigen**
 im Live-Status oder **Backups → Prüfen und schützen → Prüfbericht**. Wähle im
 geöffneten Bericht **Prüfbericht löschen**, kontrolliere die Backup-ID und bestätige.
 Damit entfernst du nur den angezeigten Bericht. **Backup, Prüfsummen-Vergleichsbasis,
@@ -1253,7 +1268,7 @@ verwendet. Wurde der angezeigte Bericht inzwischen ersetzt, lade ihn vor dem
 Löschen erneut. **Nicht verwechseln:** **Löschen** in der Backup-Zeile betrifft
 die ganze Sicherung; für das Entfernen eines Berichts ist das nicht nötig.
 
-**Navigation im aktuellen Entwicklungsstand:** Wähle bei einer Linux-Dateisicherung
+**Navigation ab 1.2.6-beta:** Wähle bei einer Linux-Dateisicherung
 **Dateien**, um direkt zur Dateiansicht zu springen. **Öffnen** wechselt in das
 gewählte Verzeichnis, **Eine Ebene höher** zurück. **Ansicht schliessen** führt
 zur passenden Schaltfläche in der Backup-Liste zurück, wenn die Zeile noch
@@ -1386,7 +1401,7 @@ fehlende oder unsichere Ausschlussdateien blockieren den Vorgang.
 
 Der Restore ist deshalb absichtlich mehrstufig:
 
-Im Entwicklungsstand ist die Vorschau an Backup-ID, Zielpfad und Volume-Zuordnung
+Ab 1.2.6-beta ist die Vorschau an Backup-ID, Zielpfad und Volume-Zuordnung
 gebunden. Änderst du diese Angaben, erstelle die Vorschau erneut. Die Bestätigung
 ersetzt keine aktuelle Ziel- oder Dateisystemprüfung durch das Backend. Auch ohne
 JavaScript kannst du erst die Vorschau erstellen und anschliessend separat starten.
@@ -1451,7 +1466,7 @@ bewiesene Originaltreue. Die automatische Prüfung kontrolliert stündlich, ob n
 dem gespeicherten Intervall (Standard: 7 Tage) eine Sicherung fällig ist, und prüft
 höchstens eine fällige Sicherung pro Aufruf. Ein Prüfbericht kann heruntergeladen werden.
 
-**Unveröffentlichter Entwicklungsstand:** Lesende Struktur- und Inhaltsprüfungen
+**Ab 1.2.6-beta:** Lesende Struktur- und Inhaltsprüfungen
 akzeptieren auch die von der Sicherung erhaltenen Linux-Spezialdateien. Bei FIFOs,
 Sockets und Gerätedateien werden Typ und Metadaten erfasst, nicht deren Inhalt
 geöffnet. Normale Dateien werden weiterhin per Prüfsumme verglichen. Die strengeren
@@ -1645,36 +1660,23 @@ Repository:
 https://github.com/herdan75/LoxBerry-Plugin-HostBackup
 ```
 
-Branch-Zuordnung für die stabile Freigabe von 1.2.5:
+Branch-Zuordnung für 1.2.6-beta:
 
 - `main`: regulärer Hauptstand 1.2.5
-- `develop`: derselbe freigegebene Programmstand; Vorabkanal folgt 1.2.5
+- `develop`: Vorabversion 1.2.6-beta, interne Programmversion 1.2.6
 - `pre-develop`: älterer Referenzstand; unverändert
 
 Öffentliche Update-Dateien und Freigabereihenfolge:
 
 - `main/release.cfg`: reguläres Paket 1.2.5 unter Tag `v1.2.5`
-- `develop/prerelease.cfg`: dasselbe stabile Paket 1.2.5 unter Tag `v1.2.5`
+- `develop/prerelease.cfg`: nach Freischaltung das Beta-Paket 1.2.6 unter
+  Tag `v1.2.6-beta`; bis dahin das bisherige stabile Paket 1.2.5
 
-Ein develop-Push allein veröffentlicht kein neues Paket. Für 1.2.5 sind die
-Tag-Pipeline und der öffentliche Download erfolgreich geprüft; das öffentliche
-ZIP ist bytegleich zum CI-Paket. Anschliessend werden beide Branch-Feeds mit
-diesem Dokumentationsstand umgestellt. Ihre Live-Abfrage und die abschliessende
-Branch-CI sind getrennte Nachweise, keine automatische Folge der Paketprüfung.
-Die finalen Ergebnisse stehen beim GitHub-Release; bereits erbrachte Nachweise
-stehen in den [Release Notes](docs/RELEASE-1.2.5.md).
-Bestehende ältere Tags und öffentliche ZIPs bleiben unverändert. Die Wiki-Seite
-wird separat gepflegt, nicht durch einen Git-Push geändert.
-
-Die in `plugin.cfg` hinterlegten Kanaladressen bleiben unverändert, damit
-bestehende Installationen die neuen Metadaten finden. Die höhere numerische
-Version 1.2.5 wird nach der Aktivierung auch ohne zugelassene Vorabversionen angeboten.
-
-Ein Branch-Push erzeugt nur ein geprüftes Workflow-Artefakt. Ein Tag-/Release-
-Ereignis veröffentlicht das ZIP erst nach Linux-/Browserprüfungen. Für die
-Freigabe werden die live abgefragten Branch-Kanaldateien erst nach erfolgreicher
-Prüfung des öffentlichen Downloads umgestellt. Die Wiki-/Pluginseite wird
-separat gepflegt; ein Git-Push bearbeitet sie nicht. AP-14 bleibt ausgenommen.
+Ein Branch-Push veröffentlicht kein Release-ZIP. Erst nach erfolgreicher
+Tag-Pipeline und Prüfung des öffentlichen ZIPs wird der Vorabkanal umgestellt.
+Die anschliessende Live-Abfrage beider Kanaldateien ist ein separater Nachweis.
+Der reguläre Kanal, die in `plugin.cfg` hinterlegten Kanaladressen und frühere
+Release-Pakete bleiben unverändert. Die Wiki-/Pluginseite wird separat gepflegt.
 
 Paket lokal bauen:
 
