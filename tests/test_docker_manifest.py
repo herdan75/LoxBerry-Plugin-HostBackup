@@ -104,6 +104,7 @@ python3() {
         --receipt) receipt="$2" ;;
         --source-report) report="$2" ;;
         --state-dir) state="$2" ;;
+        --progress) shift; continue ;;
         *) return 99 ;;
       esac
       shift 2

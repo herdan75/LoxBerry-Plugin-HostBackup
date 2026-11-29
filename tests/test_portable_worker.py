@@ -107,6 +107,7 @@ python3() {
         --excludes) excludes="$2"; shift 2 ;;
         --loxberry-home) home="$2"; shift 2 ;;
         --omit-sockets) sockets=true; shift ;;
+        --progress) [ "$action" = files ] || return 95; shift ;;
         --config) shift 2 ;;
         *) event unexpected-source-argument; return 95 ;;
       esac
@@ -147,6 +148,7 @@ python3() {
 }
 repository_helper() {
   [ "$1" = backup ] || return 95
+  [[ " $* " == *" --progress "* ]] || return 95
   [ -e "$TEST_ROOT/services-stopped" ] && [ ! -e "$TEST_ROOT/services-restarted" ] || return 97
   event repository-copy
   if [ "${COPY_STATUS:-0}" != 0 ]; then return "$COPY_STATUS"; fi
@@ -228,9 +230,13 @@ class PortableWorkerTests(unittest.TestCase):
         self.assertEqual(manifest['status'], 'complete')
         self.assert_before(events, 'services-stop', 'source-files-with-omit-sockets')
         self.assert_before(events, 'source-files-with-omit-sockets', 'repository-copy')
-        self.assert_before(events, 'repository-copy', 'sources-verify')
-        self.assert_before(events, 'sources-verify', 'services-start')
+        self.assert_before(events, 'repository-copy', 'task:running:checking_sources')
+        self.assert_before(events, 'task:running:checking_sources', 'sources-verify')
+        self.assert_before(events, 'sources-verify', 'task:running:restarting_services')
+        self.assert_before(events, 'task:running:restarting_services', 'services-start')
         self.assert_before(events, 'services-start', 'validation')
+        self.assert_before(events, 'task:running:post_hook', 'task:running:calculating_size')
+        self.assert_before(events, 'task:running:calculating_size', 'task:running:validating')
         self.assert_before(events, 'validation', 'publish-attempt-with-validating-manifest')
         self.assert_before(events, 'publish-attempt-with-validating-manifest', 'published')
         self.assert_before(events, 'published', 'retention')

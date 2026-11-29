@@ -11,6 +11,7 @@ import argparse
 import base64
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -217,13 +218,14 @@ def apply_root_metadata(path, metadata):
         fail("Root-Metadaten konnten im Staging nicht unveraendert wiederhergestellt werden.")
 
 
-def selected_paths(path, source_root):
+def selected_paths(path, source_root, progress=None):
     raw = read_bytes(path, MAX_LIST)
     if not raw or not raw.endswith(b"\0"):
         fail("Vollstaendige NUL-terminierte Quellenauswahl erforderlich.")
     root = secure_dir(source_root)
     selected = {}
-    for value in raw[:-1].split(b"\0"):
+    entries = raw[:-1].split(b"\0")
+    for value in entries:
         try:
             relative = value.decode("utf-8", errors="strict")
         except UnicodeDecodeError as exc:
@@ -249,13 +251,31 @@ def selected_paths(path, source_root):
         if logical in selected:
             fail("Doppelter Pfad in Quellenauswahl.")
         selected[logical] = node_kind(physical.lstat().st_mode)
+        if progress is not None:
+            # Both the split and this validation already happen for every backup.
+            progress.update(len(selected), len(entries), force=len(selected) == len(entries))
     if root.as_posix() not in selected:
         fail("Root-Verzeichnis fehlt in der Quellenauswahl.")
     return selected
 
 
+def observe_restic_status(line, progress):
+    """Forward only a measured counter; preserve the original protocol separately."""
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        return  # The authoritative summary parser still gets the untouched response.
+    if not isinstance(row, dict) or row.get("message_type") != "status":
+        return
+    done = row.get("bytes_done")
+    # RESTIC's concurrent scanner can grow total_bytes. Do not promote it to a
+    # known total, and never echo current_files, unknown fields or diagnostics.
+    if type(done) is int and 0 < done <= (1 << 53) - 1:
+        progress.update(done)
+
+
 class Repository:
-    def __init__(self, backup_root, state_dir, engine=None, runner=None, identity_reader=None):
+    def __init__(self, backup_root, state_dir, engine=None, runner=None, identity_reader=None, progress_factory=None):
         self.root = secure_dir(backup_root)
         base = secure_dir(state_dir, private=True)
         self.state_base = base
@@ -272,6 +292,7 @@ class Repository:
         self.cache.mkdir(mode=0o700, exist_ok=True)
         secure_dir(self.cache, private=True)
         self.version_checked = False
+        self.progress_factory = progress_factory
 
     def _subprocess(self, argv, stdin=None):
         # Drain both pipes concurrently. Bound on-disk protocol output and RAM
@@ -279,10 +300,16 @@ class Repository:
         exceeded = threading.Event()
         diagnostics = bytearray()
         reader_errors = []
+        environment = clean_environment()
+        progress = None
+        if self.progress_factory and "backup" in argv and "--files-from-raw" in argv:
+            progress = self.progress_factory("copying", "repository_bytes")
+            progress.update(0)  # Change of metric; zero is not evidence of bytes copied.
+            environment["RESTIC_PROGRESS_FPS"] = "0.2"
         with tempfile.TemporaryFile(dir=self.state) as output_file:
             child = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     env=clean_environment(), cwd="/")
+                                     env=environment, cwd="/")
             def stop_child():
                 try:
                     child.kill()
@@ -290,14 +317,24 @@ class Repository:
                     pass
             def read_output():
                 count = 0
+                line_start = True
                 try:
-                    for chunk in iter(lambda: child.stdout.read(65536), b""):
+                    # Read complete small status lines promptly even when stdout
+                    # is a pipe. Oversized rows are still spooled in bounded
+                    # chunks but no fragment is interpreted as a separate record.
+                    read = child.stdout.readline if progress is not None else child.stdout.read
+                    for chunk in iter(lambda: read(65536), b""):
                         count += len(chunk)
                         if count > MAX_LIST:
                             exceeded.set()
                             stop_child()
                             break
                         output_file.write(chunk)
+                        if progress is not None:
+                            complete = chunk.endswith(b"\n")
+                            if line_start and complete:
+                                observe_restic_status(chunk, progress)
+                            line_start = complete
                 except (OSError, ValueError) as error:
                     reader_errors.append(error)
                     stop_child()
@@ -510,7 +547,8 @@ class Repository:
             fail("Wiederherstellungsschluessel zuerst ausserhalb des LoxBerry sichern und bestaetigen.")
         token(backup_id)
         token(lineage)
-        selected = selected_paths(Path(file_list), source_root)
+        progress = self.progress_factory("copying", "repository_entries") if self.progress_factory else None
+        selected = selected_paths(Path(file_list), source_root, progress)
         root_attributes = root_metadata(source_root)
         for path in selected:
             physical = Path(path)
@@ -759,6 +797,7 @@ def main():
     sub = commands.add_parser("confirm-key")
     sub.add_argument("--sha256", required=True)
     sub = commands.add_parser("backup")
+    sub.add_argument("--progress", action="store_true", help="Report measured copy counters on stderr.")
     sub.add_argument("--backup-id", required=True)
     sub.add_argument("--files-from", required=True)
     sub.add_argument("--lineage", required=True)
@@ -775,7 +814,13 @@ def main():
     args = parser.parse_args()
     if os.name != "posix" or os.geteuid() != 0:
         fail("Repository-Adapter darf nur durch das vertrauenswuerdige Linux-Root-Backend aufgerufen werden.")
-    adapter = Repository(args.backup_root, args.state_dir)
+    progress_factory = None
+    if args.command == "backup" and args.progress:
+        spec = importlib.util.spec_from_file_location("hostbackup_progress", Path(__file__).with_name("hostbackup-progress.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        progress_factory = module.BackupProgress
+    adapter = Repository(args.backup_root, args.state_dir, progress_factory=progress_factory)
     actions = {"init": lambda: adapter.initialize(), "status": lambda: adapter.status(),
                "list": lambda: adapter.list_committed(),
                "prune": lambda: adapter.prune(dry_run=args.confirm_repository_id is None,

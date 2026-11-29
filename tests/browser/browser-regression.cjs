@@ -583,6 +583,95 @@ async function checkListExperience(browser,base) {
     } finally {await page.close();}
   }
 }
+async function checkBackupProgress(browser,base) {
+  const full=task,incremental='backup-link-dest.log',archive='backup-portable-archive.log',repository='backup-portable-repository.log',other='export-activity-test.log';
+  const ids=[full,incremental,archive,repository,other],before=postCount;
+  const rsync=(percent,checks)=>'\r         65,536  '+percent+'%  123.45kB/s    0:00:00'+(checks?' (xfr#4, '+checks+')':'')+'\n';
+  const record=(phase,metric,done,total,updated_at)=>'HOSTBACKUP_PROGRESS '+JSON.stringify({schema_version:1,kind:'backup',phase,metric,done,total,updated_at})+'\n';
+  for(const [view,width,height] of [['desktop',1440,1000],['mobile',390,844]]) {
+    const page=await browser.newPage({viewport:{width,height}});page.on('pageerror',error=>errors.push(error.message));
+    const panel=page.locator('#backup-progress-panel'),bar=page.locator('#backup-progress'),dot=page.locator('#backup-activity-dot');
+    let selected=full,now=100,log='',phase='copying',state='running',mtime=100,statusError=false;
+    const sample=(content,nextPhase='copying',newLog=false)=>{log=(newLog?'':log)+content;phase=nextPhase;mtime=++now;};
+    await page.route(url=>['task-overview','task-status'].includes(url.searchParams.get('action')),async route=>{
+      const u=new URL(route.request().url()),id=u.searchParams.get('task');
+      if(u.searchParams.get('action')==='task-overview')return route.fulfill({json:{active_task:full,tasks:ids.map(task=>({task,state:task===selected?state:'finished'})),target:{}}});
+      if(statusError)return route.fulfill({status:503,json:{error:'fixture temporarily unavailable'}});
+      return route.fulfill({json:{task:id,state,phase,now,mtime,size:Buffer.byteLength(log),content_b64:Buffer.from(log).toString('base64')}});
+    });
+    const flush=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const poll=async(action=()=>page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange'))))=>{
+      const reply=page.waitForResponse(response=>{const u=new URL(response.url());return u.searchParams.get('action')==='task-status'&&u.searchParams.get('task')===selected;});
+      await action();await (await reply).finished();await flush();
+    };
+    const select=async id=>{selected=id;state='running';await poll(()=>page.locator('#task-history').selectOption(id));};
+    const noBar=async(message)=>{assert.equal(await bar.isVisible(),false,message);assert.equal(await bar.getAttribute('value'),null,message);};
+    const shownPercent=async expected=>{
+      assert.equal(await bar.isVisible(),true,'A known, positive denominator has a visible determinate bar');
+      assert.equal(await bar.evaluate(node=>Math.round(100*node.value/node.max)),expected);
+      assert.match(await panel.innerText(),new RegExp(expected+'\\s*%'));
+      assert.equal(await dot.isVisible(),false,'Known progress needs no activity pulse');
+    };
+    const noPulse=async message=>assert.equal(await dot.evaluate(node=>getComputedStyle(node).animationName),'none',message);
+    try {
+      sample('[fixture] rsync full\n'+rsync(91,'to-chk=12/16'));
+      await page.goto(base);await configurationControls(page);
+      if(!await page.locator('#task-monitor-content').isVisible())await page.locator('#task-monitor-toggle').click();
+      await bar.waitFor({state:'visible'});await shownPercent(25);
+      assert.match(await panel.innerText(),/Einträge|Dateiliste/i,'Full-copy percentage is explicitly a file-list metric, not bytes or total backup completion');
+      assert.equal(await panel.evaluate(node=>!!node.closest('#task-monitor-content')),true);
+      await page.locator('#backup-root-input').fill('/fixture/keep-backup-progress');
+      await panel.screenshot({path:path.join(temp,'backup-progress-'+view+'.png')});
+      const bounds=await panel.boundingBox();assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width+2,'Panel fits the viewport');
+
+      sample('[fixture] rsync --link-dest\n'+rsync(95,'ir-chk=5/20'),'copying',true);await select(incremental);
+      await noBar('A partial, growing rsync file list does not give an incremental-backup percentage');
+      sample(rsync(99,''));await poll();await noBar('A per-file byte percentage is never backup or file-list progress');
+      assert.equal(await dot.isVisible(),true,'New native copy output still signals activity without a denominator');
+      sample(rsync(7,'to-chk=2/8'));await poll();await shownPercent(75);
+      now+=90;await poll();await noBar('An old file-list percentage does not imply ongoing activity');
+      sample(rsync(7,'to-chk=0/8'));await poll();await shownPercent(100);
+      assert.match(await page.locator('#task-state').innerText(),/läuft/i,'Finishing the file list does not finish the backup');
+      sample('','validating');await poll();await noBar('A prior copy percentage cannot spill into validation');
+
+      sample(record('selecting_sources','source_entries',8,null,now+1),'selecting_sources',true);await select(archive);
+      await noBar('Discovered sources have no denominator');
+      assert.match(await panel.innerText(),/8 (?:Quell)?[Ee]inträge/);
+      sample(record('copying','archive_bytes',4096,null,now+1));await poll();
+      await noBar('Archive output bytes alone have no denominator');
+      assert.match(await panel.innerText(),/4 KiB/);
+      assert.equal(await dot.isVisible(),true,'An actual new archive sample produces a discreet activity point');
+      assert.equal(await dot.getAttribute('aria-hidden'),'true');
+      const animation=await dot.evaluate(node=>({count:getComputedStyle(node).animationIterationCount,name:getComputedStyle(node).animationName,width:node.getBoundingClientRect().width}));
+      assert.notEqual(animation.name,'none');assert.equal(animation.count,'1');assert.ok(animation.width>0&&animation.width<=12);
+      await panel.screenshot({path:path.join(temp,'backup-activity-'+view+'.png')});
+      await dot.evaluate(node=>node.getAnimations().forEach(a=>a.finish()));await flush();await poll();
+      await noPulse('Identical polls must not restart a finished pulse');
+      now+=90;await poll();await noBar('Idle polls have no progress bar');await noPulse('Idle polls are not work');
+      assert.equal(await dot.isVisible(),false,'No point claims current activity from a stale measurement');
+      await page.emulateMedia({reducedMotion:'reduce'});
+      sample(record('copying','archive_bytes',8192,null,now+1));await poll();await noPulse('Reduced-motion users receive no pulse animation');
+      await page.emulateMedia({reducedMotion:'no-preference'});
+
+      sample(record('copying','repository_entries',12,48,now+1),'copying',true);await select(repository);await shownPercent(25);
+      sample(record('copying','repository_bytes',32768,null,now+1));await poll();
+      await noBar('The repository entry-check denominator does not apply to later repository data writes');
+      assert.match(await panel.innerText(),/32 KiB verarbeitet/);
+      await page.locator('#task-monitor-toggle').click();await poll();
+      assert.equal(await panel.isVisible(),false);await noPulse('Closing live status stops the activity animation');
+      await page.locator('#task-monitor-toggle').click();await poll();await noPulse('Opening live status does not replay a measurement');
+      statusError=true;await poll();await noBar('A failed poll must not claim progress');await noPulse('A failed poll must not claim activity');statusError=false;
+      for(const inactive of ['queued','stale','finished','failed','stopped','interrupted']) {
+        state=inactive;await poll();assert.equal(await panel.isVisible(),false,inactive+' must hide backup progress');
+      }
+      sample(record('copying','repository_entries',12,48,now+1));await select(other);
+      assert.equal(await panel.isVisible(),false,'A different task type must ignore even well-formed backup progress');
+      assert.equal(await page.locator('#backup-root-input').inputValue(),'/fixture/keep-backup-progress');
+      receipts.push(view+': full and incremental native file-list progress, portable archive/repository phases, unknown amounts, stale/unchanged/error polls, reduced motion, closed monitor, terminal/task switch and unsaved draft');
+    } finally {await page.close();}
+  }
+  assert.equal(postCount,before,'Backup status inspection is read-only');
+}
 async function checkIntegrityProgress(browser,base) {
   const previousFinished=taskFinished;taskFinished=false;
   const record=(fields={})=>'HOSTBACKUP_PROGRESS '+JSON.stringify({schema_version:1,kind:'integrity',phase:'reading',updated_at:100,entries_checked:3,files_checked:2,bytes_read:50,bytes_total:100,...fields});
@@ -1737,7 +1826,7 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     const base='http://127.0.0.1:'+server.address().port+'/';
     const launch={headless:true};if(process.env.HOSTBACKUP_BROWSER_EXECUTABLE)launch.executablePath=process.env.HOSTBACKUP_BROWSER_EXECUTABLE;
     browser=await chromium.launch(launch);
-    if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','integrity-progress','integrity-report','report-deletion','list-experience','destinations'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
+    if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','backup-progress','integrity-progress','integrity-report','report-deletion','list-experience','destinations'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
       if(process.env.HOSTBACKUP_BROWSER_FOCUS==='actions'){await checkActionWiring(browser,base);const afterImport=await browser.newPage();await afterImport.close();}
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='destinations')await checkDestinationNavigation(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='stops')await checkStopTargets(browser,base);
@@ -1745,6 +1834,7 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='runtime')await checkRuntimeLogs(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='container-issues')await checkContainerIssues(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='failure-acknowledgement')await checkFailureAcknowledgement(browser,base);
+      else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='backup-progress')await checkBackupProgress(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='integrity-progress')await checkIntegrityProgress(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='integrity-report')await checkIntegrityReport(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='report-deletion')await checkReportDeletion(browser,base);
@@ -2211,6 +2301,7 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     await checkRuntimeLogs(browser,base);
     await checkContainerIssues(browser,base);
     await checkFailureAcknowledgement(browser,base);
+    await checkBackupProgress(browser,base);
     await checkIntegrityProgress(browser,base);
     await checkIntegrityReport(browser,base);
     await checkReportDeletion(browser,base);

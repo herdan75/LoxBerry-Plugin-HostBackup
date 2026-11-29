@@ -1163,6 +1163,23 @@ seinen Zustand nicht. Das Aufklappen startet keine Prüfung. Der letzte
 protokollierte Fehler und offene Dienst-Wiederanläufe bleiben auch bei
 geschlossenem Detailbereich sichtbar.
 
+**Vollbackups und inkrementelle Backups (Entwicklungsstand):** Direkt über dem
+Live-Log siehst du, was die Sicherung gerade tut. Beim Erfassen der Datenquellen
+zeigt sie die bereits erfassten Einträge. Solange der Gesamtumfang unbekannt ist,
+hellt ein kleiner Punkt bei neuer Aktivität kurz auf. Er bleibt ruhig, wenn kein
+neuer Messwert oder Logeintrag vorliegt. Das allein bedeutet keinen Stillstand;
+die Zeitangabe bezieht sich auf die letzte Rückmeldung.
+
+Ein Balken bezieht sich immer auf **den benannten Arbeitsschritt**, nie auf die
+gesamte Laufzeit. Bei der Linux-Dateisicherung zeigt er die abgearbeiteten
+Einträge, sobald rsync eine feste Listengrösse meldet – auch Einträge, die ein
+Snapshot wiederverwenden kann. Bei portablen Sicherungsständen lässt sich das
+Prüfen der fertigen Quellliste in Prozent anzeigen. Beim Schreiben des portablen
+Vollarchivs oder beim Verarbeiten der Repository-Daten werden dagegen gemeldete
+Bytes ohne geschätzten Gesamtwert angezeigt. **100 % eines Schritts bedeutet
+nicht «Backup fertig»**: Dafür ist der Abschlussstatus massgebend. Die Anzeige
+benötigt keinen zusätzlichen Dateiscan. Ausblenden stoppt die Sicherung nicht.
+
 **Unveröffentlichter Entwicklungsstand:** Mit **Hinweis zurücksetzen** lässt sich
 die Meldung zum letzten protokollierten Fehler dauerhaft bestätigen. Das löscht
 keine Protokolle und erklärt keinen fehlgeschlagenen Vorgang für erfolgreich.

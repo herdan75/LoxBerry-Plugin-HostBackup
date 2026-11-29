@@ -15,6 +15,12 @@ validiert werden.
 
 ## [Unreleased]
 
+- Live-Status für Vollbackups und inkrementelle Sicherungen: Dezenter
+  Aktivitätspunkt bei neuer Rückmeldung; ein Balken erscheint nur für einen
+  Arbeitsschritt mit festem Umfang. Quellenauswahl, Linux-Dateikopie und
+  portable Sicherungen verwenden Zähler aus dem laufenden Vorgang – ohne
+  zusätzlichen Dateiscan oder geschätzten Gesamtfortschritt.
+
 - Im geöffneten Prüfbericht lässt sich nach Rückfrage nur dieser Bericht
   löschen. Backup, Vergleichsbasis, Abschlussprüfung und persönliche
   Restore-Testeinträge bleiben erhalten. Eine inzwischen neuere Berichtsversion

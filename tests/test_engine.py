@@ -73,7 +73,7 @@ class EngineTests(unittest.TestCase):
                              'bin/hostbackup-copy-diagnostics.py',
                              'bin/hostbackup-runtime-policy.py',
                              'bin/hostbackup-watchdog.py',
-                             'bin/hostbackup-tar.py', 'bin/hostbackup-tar-headers.py',
+                             'bin/hostbackup-tar.py', 'bin/hostbackup-tar-headers.py', 'bin/hostbackup-progress.py',
                              'bin/hostbackup-portable.py', 'docs/PORTABLE-REPOSITORY.md', 'docs/RESTIC-LICENSE.txt'):
                 self.assertIn(required, names)
             for name in engine.HASHES:

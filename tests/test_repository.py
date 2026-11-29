@@ -175,6 +175,45 @@ class RepositoryUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(repository.RepositoryError, "Limit"):
                 self.adapter._subprocess([sys.executable, "-c", "import sys; sys.stdout.write('a'*200000)"])
 
+    def test_backup_progress_preserves_output_exit_and_diagnostics_without_exposing_paths_or_estimates(self):
+        progress = mock.Mock()
+        self.adapter.progress_factory = mock.Mock(return_value=progress)
+        # Use real pipes and an oversized line with a valid-looking suffix.
+        # Neither the suffix nor numeric-looking invalid fields may fake activity.
+        lines = [
+            b'X'*65536 + b'{"message_type":"status","bytes_done":99}',
+            b'{"message_type":"status","bytes_done":true}',
+            b'{"message_type":"status","bytes_done":1.5}',
+            b'{"message_type":"status","bytes_done":-1}',
+            b'{"message_type":"status","bytes_done":9007199254740992}',
+            b'{"message_type":"status","bytes_done":12,"total_bytes":100,"current_files":["PRIVATE-PATH"]}',
+            b'{"message_type":"status","bytes_done":17,"total_bytes":200}',
+            b'{"message_type":"summary","bytes_done":88}',
+        ]
+        payload = b'\n'.join(lines) + b'\n'
+        program = 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.write("real restic warning"); sys.exit(3)'
+        args = [sys.executable, "-c", program, "backup", "--files-from-raw"]
+        self.assertEqual(self.adapter._subprocess(args, payload), (3, payload, b"real restic warning"))
+        self.adapter.progress_factory.assert_called_once_with("copying", "repository_bytes")
+        self.assertEqual(progress.update.call_args_list, [mock.call(0), mock.call(12), mock.call(17)])
+        self.adapter.progress_factory.reset_mock()
+        # Commit/control snapshots, ls, check etc. must not produce copy progress.
+        self.assertEqual(self.adapter._subprocess(args[:-1], payload), (3, payload, b"real restic warning"))
+        self.adapter.progress_factory.assert_not_called()
+
+    def test_selection_progress_uses_same_list_and_exact_checked_entries(self):
+        source = self.base / "tree"
+        source.mkdir()
+        (source / "data").write_text("contents")
+        frozen = self.base / "files.nul"
+        frozen.write_bytes(b".\0./data\0")
+        expected = repository.selected_paths(frozen, source)
+        progress = mock.Mock()
+        with mock.patch.object(repository, "read_bytes", wraps=repository.read_bytes) as reads:
+            self.assertEqual(repository.selected_paths(frozen, source, progress), expected)
+            reads.assert_called_once_with(frozen, repository.MAX_LIST)
+        self.assertEqual(progress.update.call_args_list, [mock.call(1, 2, force=False), mock.call(2, 2, force=True)])
+
     def test_exit_three_candidate_never_becomes_complete(self):
         self.enable()
         self.fake.backup_code = 3
@@ -505,7 +544,13 @@ class RealLinuxRepositoryTests(unittest.TestCase):
         first = self.backup_commit("first")
         self.assertEqual(len(self.adapter.list_committed()), 1)
         self.assertFalse(any(path.endswith("/secret") for path in self.adapter.inventory(first["data_snapshot_id"])))
+        # Run the incremental path with its live counter enabled against the
+        # pinned, real Restic. Original stdout/diagnostics and dedup still apply.
+        counters = {}
+        self.adapter.progress_factory = lambda phase, metric: counters.setdefault((phase, metric), mock.Mock())
         second = self.backup_commit("second")
+        counters["copying", "repository_entries"].update.assert_any_call(6, 6, force=True)
+        counters["copying", "repository_bytes"].update.assert_any_call(0)
         self.assertEqual(second["summary"].get("files_new"), 0)
         self.assertEqual(second["summary"].get("files_changed"), 0)
         (self.source / "allowed").write_text("changed data")

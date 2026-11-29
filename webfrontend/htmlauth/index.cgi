@@ -2215,8 +2215,13 @@ $csrf_html
 </form>
 </div>
 <details class="notice error" id="task-container-issues" hidden></details>
-<section id="integrity-progress-panel" class="integrity-progress-panel" aria-label="Fortschritt der Integritätsprüfung" hidden>
-<div class="integrity-progress-heading"><span id="integrity-activity-dot" aria-hidden="true" hidden></span><strong id="integrity-progress-title"></strong></div>
+<section id="backup-progress-panel" class="task-progress-panel" aria-label="Fortschritt des aktuellen Backup-Schritts" hidden>
+<div class="task-progress-heading"><span id="backup-activity-dot" class="task-activity-dot" aria-hidden="true" hidden></span><strong id="backup-progress-title"></strong></div>
+<progress data-role="none" id="backup-progress" max="100" aria-labelledby="backup-progress-title" aria-describedby="backup-progress-detail" hidden></progress>
+<p id="backup-progress-detail"></p>
+</section>
+<section id="integrity-progress-panel" class="task-progress-panel integrity-progress-panel" aria-label="Fortschritt der Integritätsprüfung" hidden>
+<div class="task-progress-heading"><span id="integrity-activity-dot" class="task-activity-dot" aria-hidden="true" hidden></span><strong id="integrity-progress-title"></strong></div>
 <progress data-role="none" id="integrity-progress" max="100" aria-labelledby="integrity-progress-title" aria-describedby="integrity-progress-detail"></progress>
 <p id="integrity-progress-detail"></p>
 <p class="muted" id="integrity-progress-age"></p>

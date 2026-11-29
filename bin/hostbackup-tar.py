@@ -15,6 +15,7 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+import threading
 
 
 def sibling(name):
@@ -147,7 +148,66 @@ def show_diagnostics(path):
     sys.stdout.flush()
 
 
-def create_archive(archive, file_list, source_report, state_dir, source_root=Path("/"), extra_options=()):
+def archive_position(pid, archive):
+    """Read only the kernel's offset of tar's open archive, never the NAS.
+
+    Ambiguous descriptors, protected procfs and paths not matching the kernel's
+    representation simply leave this stage without a byte measurement.
+    """
+    proc = Path("/proc") / str(pid)
+    position = None
+    try:
+        with os.scandir(proc / "fd") as descriptors:
+            for index, fd in enumerate(descriptors):
+                if index >= 64:
+                    return None
+                try:
+                    if os.readlink(fd.path) != archive:
+                        continue
+                    with (proc / "fdinfo" / fd.name).open("rb") as handle:
+                        fields = dict(line.split(b":", 1) for line in handle.read(512).splitlines() if b":" in line)
+                    if int(fields[b"flags"], 8) & os.O_ACCMODE not in (os.O_WRONLY, os.O_RDWR):
+                        continue
+                    if os.readlink(fd.path) != archive or position is not None:
+                        return None
+                    position = int(fields[b"pos"])
+                except FileNotFoundError:
+                    continue  # TAR naturally closes/opens source descriptors.
+    except (OSError, KeyError, ValueError):
+        return None
+    return position
+
+
+def run_tar(argv, archive, progress, **options):
+    if progress is None:
+        return subprocess.run(argv, **options, check=False).returncode
+    with subprocess.Popen(argv, **options) as child:
+        stopped = threading.Event()
+
+        def observe():
+            while not stopped.wait(progress.INTERVAL):
+                offset = archive_position(child.pid, archive)
+                if offset is not None and offset > 0 and not stopped.is_set():
+                    progress.update(offset)
+
+        observer = threading.Thread(target=observe, daemon=True)
+        try:
+            try:
+                observer.start()
+            except RuntimeError:
+                pass  # Telemetry is optional even on a resource-limited host.
+            return child.wait()
+        except BaseException:
+            child.kill()
+            child.wait()
+            raise
+        finally:
+            stopped.set()  # Do not delay completion until the next sample.
+            if observer.ident is not None:
+                observer.join()
+
+
+def create_archive(archive, file_list, source_report, state_dir, source_root=Path("/"), extra_options=(), progress=None):
     report = source_report if isinstance(source_report, dict) else json.loads(recovery.read_control(Path(source_report)))
     if not isinstance(report, dict):
         raise ValueError("Invalid private source report")
@@ -161,10 +221,10 @@ def create_archive(archive, file_list, source_report, state_dir, source_root=Pat
     argv = ["tar", *TAR_OPTIONS, *extra_options, "--quoting-style=c", "-C", str(source_root), "-cpf", str(archive),
             "--no-recursion", "--null", "--verbatim-files-from", "--files-from=" + str(file_list)]
     with os.fdopen(descriptor, "wb") as diagnostics:
-        result = subprocess.run(argv, stdin=subprocess.DEVNULL, stderr=diagnostics, env=environment, check=False)
+        code = run_tar(argv, os.path.abspath(archive), progress, stdin=subprocess.DEVNULL, stderr=diagnostics, env=environment)
         diagnostics.flush()
         os.fsync(diagnostics.fileno())
-    raw_status = result.returncode if result.returncode >= 0 else 128 - result.returncode
+    raw_status = code if code >= 0 else 128 - code
     effective = raw_status
     classification = "clean" if raw_status == 0 else "copy_error"
     verified_count = 0
@@ -193,8 +253,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("archive", "files-from", "source-report", "state-dir", "receipt"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--progress", action="store_true", help="Report the active archive write offset on stderr")
     args = parser.parse_args()
-    receipt = create_archive(args.archive, args.files_from, args.source_report, args.state_dir)
+    progress = sibling("hostbackup-progress").BackupProgress("copying", "archive_bytes") if args.progress else None
+    receipt = create_archive(args.archive, args.files_from, args.source_report, args.state_dir, progress=progress)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(args.receipt, flags, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:

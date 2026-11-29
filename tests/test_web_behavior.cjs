@@ -104,6 +104,8 @@ assert.equal(ui.logViewport(1480,500,2000),true);
 assert.equal(ui.phaseLabel('retention'),'Aufbewahrung prüfen und alte Backups bereinigen');
 assert.equal(ui.phaseLabel('copying'),'Daten kopieren');
 assert.equal(ui.phaseLabel('selecting_sources'),'Ausgewählte Datenquellen erfassen');
+assert.equal(ui.phaseLabel('checking_sources'),'Quellen und Dienstzustand nach dem Kopieren prüfen');
+assert.equal(ui.phaseLabel('calculating_size'),'Sicherungsgrösse und Dateianzahl ermitteln');
 assert.equal(ui.phaseLabel('verifying'),'Gesicherte Daten prüfen');
 assert.equal(ui.phaseLabel('baseline_created'),'Prüfsummen erstellt');
 assert.equal(ui.phaseLabel('verified'),'Vergleich bestanden');
@@ -114,6 +116,64 @@ assert.equal(ui.phaseLabel('future-phase'),'future-phase');
 const progressNow=1800000000;
 const progressRecord={schema_version:1,kind:'integrity',phase:'reading',updated_at:progressNow-10,entries_checked:3,files_checked:2,bytes_read:4096,bytes_total:8192};
 const progressLine=value=>'HOSTBACKUP_PROGRESS '+JSON.stringify(value);
+{
+  const task='backup-fixture.log', status={task,state:'running',phase:'copying',now:100,mtime:99,size:128};
+  const raw=(line,patch={},previous=null,id=task)=>ui.backupProgressUpdate(previous,id,{...status,...patch},line);
+  const archive={schema_version:1,kind:'backup',phase:'copying',metric:'archive_bytes',done:4096,total:null,updated_at:99};
+  const record=(patch={},fields={},prev=null)=>raw(progressLine({...archive,...patch}),fields,prev);
+  const first=record();assert.equal(first.activity,true);assert.equal(first.measurement.total,null);
+  for(const state of ['queued','starting','stale','finished','interrupted','error','failed','cleanup_failed','stopped',null]) {
+    assert.equal(raw(progressLine(archive),{state}),null,'No active backup panel for '+state);
+  }
+  assert.equal(raw(progressLine(archive),{},first,'verify-abc.log'),null);
+  assert.equal(raw(progressLine(archive),{task:'backup-fixture.launch.log'}),null,'Never consume telemetry for the CGI launch-log fallback as the selected task');
+  assert.equal(raw(progressLine(archive),{now:'100'}),null);
+  assert.equal(record({}, {now:101}, first).activity,false,'Polling has no effect on activity');
+  assert.equal(record({updated_at:100},{size:256},first).activity,false,'A re-emitted unchanged counter is not new work');
+  assert.equal(record({}, {now:130}, first).fresh,false,'Sample age follows the measurement, not fetch time');
+  assert.equal(record({done:4100},{},first).activity,true,'Forward progress within the same second is genuine');
+  for(const patch of [{done:4000},{updated_at:98}]) {
+    const old=record(patch,{size:512},first);
+    assert.equal(old.activity,false);assert.equal(old.measurement,null,'Out-of-order results cannot claim progress');
+  }
+  const unchanged=raw('waiting');assert.equal(unchanged.activity,false);
+  assert.equal(raw('waiting',{now:101,mtime:100},unchanged).activity,false,'A newer mtime alone does not establish new output');
+  assert.equal(raw('new entry',{now:101,mtime:99,size:140},unchanged).activity,true,'New log bytes in the same second acknowledge output');
+  assert.equal(raw('new entry',{now:150,mtime:100,size:140},unchanged).activity,false,'Old log growth cannot imply current activity');
+  assert.equal(raw('new entry',{mtime:98,size:140},unchanged).activity,false,'An older log snapshot is not new activity');
+  const phaseChange=raw(progressLine(archive),{phase:'validating'},first);
+  assert.equal(phaseChange.activity,true,'An observed fresh phase transition is real activity');
+  assert.equal(phaseChange.measurement,null,'No copy counters after leaving the copy phase');
+  assert.equal(raw(progressLine(archive),{phase:'validating'},phaseChange).activity,false);
+  for(const patch of [{metric:'other'},{kind:'integrity'},{schema_version:2},{metric:'source_entries'},
+    {done:-1},{done:'1'},{done:1.5},{done:Number.MAX_SAFE_INTEGER+1},{updated_at:101},{updated_at:'99'},
+    {phase:'selecting_sources'},{total:undefined},{total:4000},{total:9999},{metric:'repository_bytes',total:9999}]) {
+    assert.equal(record(patch).measurement,null,'Reject untrustworthy schema or denominator '+JSON.stringify(patch));
+  }
+  const source={metric:'source_entries',phase:'selecting_sources'};
+  assert.equal(record(source,{phase:source.phase}).measurement.total,null);
+  assert.equal(record({...source,total:10000},{phase:source.phase}).measurement,null,'Discovering files has no known endpoint');
+  const repo={metric:'repository_entries',done:4,total:10};
+  const checked=record(repo);assert.equal(checked.measurement.total,10);
+  for(const total of [0,3,-1,'10',5.5]) assert.equal(record({...repo,total}).measurement,null);
+  assert.equal(record({...repo,done:0,total:0}).measurement.total,0,'Zero entries is not a percentage');
+  assert.equal(record({...repo,total:11},{},checked).measurement,null,'The frozen repository source list cannot grow');
+  const payload=record({metric:'repository_bytes',done:0},{},checked);
+  assert.equal(payload.measurement.total,null,'A new step immediately discards the previous denominator');
+  assert.equal(record(repo,{},payload).measurement,null,'An old repository-list record cannot restore the bar');
+  const row='        65,536  91%  123.45kB/s    0:00:00 (xfr#4, to-chk=12/16)';
+  assert.deepEqual(raw('older\n\r'+row+'\r\n').measurement,{metric:'rsync_entries',done:4,total:16,updated_at:99});
+  assert.equal(raw(row.replace('65,536','1.23G')).measurement.done,4,'Accept the real --human-readable display without using rounded bytes');
+  for(const invalid of [row.replace('to-chk','ir-chk'),row.slice(0,row.indexOf(' (')),row.replace('12/16','17/16'),
+    row.replace('12/16','0/0'),row.replace('12/16','2/9007199254740992'),row.replace('123.45kB','...kB'),
+    'filename: '+row,row+'\nrsync process exit status: 0',row+'\rpartial next sample']) {
+    assert.equal(raw(invalid).measurement,null,'No fabricated file-list total: '+invalid);
+  }
+  for(const line of ['HOSTBACKUP_PROGRESS {',progressLine(archive)+'x','prefix: '+progressLine(archive),
+    progressLine({...archive,padding:'x'.repeat(4096)}),progressLine(repo)+'\n'+' '.repeat(32768)]) {
+    assert.equal(raw(line).measurement,null,'Partial, oversized, non-current and embedded records are ignored');
+  }
+}
 assert.deepEqual(ui.integrityProgress(progressLine(progressRecord),progressNow),progressRecord,'Progress records are parsed without manufacturing a completion state');
 assert.deepEqual(ui.integrityProgress('ordinary log\r\n'+progressLine(progressRecord)+'\r\n',progressNow),progressRecord,'CRLF logs and ordinary messages preserve the real record');
 const newerProgress={...progressRecord,updated_at:progressNow,bytes_read:8192};

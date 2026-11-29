@@ -69,6 +69,7 @@
   function logViewport(scrollTop, clientHeight, scrollHeight) { return scrollHeight - scrollTop - clientHeight < 40; }
   function phaseLabel(phase) { return ({
     retention: 'Aufbewahrung prüfen und alte Backups bereinigen', selecting_sources: 'Ausgewählte Datenquellen erfassen',
+    checking_sources: 'Quellen und Dienstzustand nach dem Kopieren prüfen', calculating_size: 'Sicherungsgrösse und Dateianzahl ermitteln',
     verifying: 'Gesicherte Daten prüfen', baseline_created: 'Prüfsummen erstellt', verified: 'Vergleich bestanden', changed: 'Abweichungen gefunden',
     copying: 'Daten kopieren', queued: 'Wartet auf den Start', launched: 'Vorgang gestartet', initializing: 'Sicherung vorbereiten',
     preflight: 'Voraussetzungen prüfen', pre_hook: 'Skript vor dem Backup ausführen', post_hook: 'Skript nach dem Backup ausführen',
@@ -85,6 +86,59 @@
     recovered_after_interruption: 'Dienst-Wiederanlauf nach Unterbrechung abgeschlossen'
   })[phase] || phase; }
   function taskStateLabel(state) { return ({running:'läuft',starting:'startet',queued:'wartet',finished:'abgeschlossen',failed:'fehlgeschlagen',cleanup_failed:'fehlgeschlagen; Wiederanlauf unvollständig',stopped:'gestoppt',interrupted:'unterbrochen',stale:'ohne neue Ausgabe',error:'Status nicht verfügbar'})[state] || String(state || ''); }
+  function natural(value) { return Number.isSafeInteger(value) && value >= 0; }
+  function freshBackupSample(stamp, now) { return natural(stamp) && natural(now) && stamp <= now && now - stamp <= 30; }
+  // Only the *current* output line can describe this work step. In particular
+  // never resurrect a completed rsync/list check from earlier in the log tail.
+  function backupMeasurement(content, phase, now, mtime) {
+    if (!natural(now) || (phase !== 'copying' && phase !== 'selecting_sources')) return null;
+    var text = String(content || ''), cut = Math.max(0, text.length - 32768), tail = text.slice(cut).trimEnd();
+    var start = Math.max(tail.lastIndexOf('\n'), tail.lastIndexOf('\r')) + 1;
+    if ((!start && cut && !/[\r\n]/.test(text[cut-1])) || tail.length - start > 4096) return null;
+    var line = tail.slice(start);
+    if (line.startsWith('HOSTBACKUP_PROGRESS ')) {
+      try {
+        var v = JSON.parse(line.slice(20));
+        if (!v || v.schema_version !== 1 || v.kind !== 'backup' || v.phase !== phase ||
+            !natural(v.done) || !natural(v.updated_at) || v.updated_at > now) return null;
+        var metrics = phase === 'selecting_sources' ? ['source_entries'] : ['archive_bytes','repository_entries','repository_bytes'];
+        if (!metrics.includes(v.metric) || (v.total !== null &&
+            (v.metric !== 'repository_entries' || !natural(v.total) || v.done > v.total))) return null;
+        return {metric:v.metric, done:v.done, total:v.total, updated_at:v.updated_at};
+      } catch (ignore) { return null; }
+    }
+    if (phase !== 'copying' || !natural(mtime) || mtime > now) return null;
+    // Match a complete LC_ALL=C rsync report, including --human-readable.
+    // Its byte percentage can refer to one file. Only the settled to-chk
+    // counters measure progress through the file list, including skipped data.
+    var rsync = /^[ \t]*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[kKMGTPE]?[ \t]+(?:100|[1-9]?\d)%[ \t]+\d+(?:\.\d+)?[kKMGTPE]?B\/s[ \t]+\d+:[0-5]\d:[0-5]\d[ \t]+\(xfr#\d+, to-chk=(\d+)\/(\d+)\)$/.exec(line);
+    if (!rsync) return null;
+    var left = Number(rsync[1]), total = Number(rsync[2]);
+    return natural(left) && natural(total) && total > 0 && left <= total ?
+      {metric:'rsync_entries', done:total-left, total:total, updated_at:mtime} : null;
+  }
+  function backupProgressUpdate(previous, task, data, content) {
+    if (!task.startsWith('backup-') || data.task !== task || data.state !== 'running' || !natural(data.now)) return null;
+    var phase = typeof data.phase === 'string' ? data.phase : '', sameTask = previous && previous.task === task;
+    var samePhase = sameTask && previous.phase === phase, prior = samePhase && previous.lastMeasurement;
+    var sample = backupMeasurement(content, phase, data.now, data.mtime), hadSample = !!sample, advanced = false;
+    if (sample && prior && sample.metric === prior.metric) {
+      if (sample.updated_at < prior.updated_at || sample.done < prior.done || sample.total !== prior.total) sample = null;
+      else if (sample.done === prior.done) sample = prior; // Unchanged counters never renew freshness on a poll.
+      else advanced = true;
+    } else if (sample) {
+      // The repository checks the frozen list first, then processes payload.
+      if (prior && (sample.updated_at < prior.updated_at || (prior.metric === 'repository_bytes' && sample.metric === 'repository_entries'))) sample = null;
+      else advanced = sample.done > 0;
+    }
+    var fresh = !!sample && freshBackupSample(sample.updated_at, data.now);
+    var logChanged = sameTask && natural(previous.size) && natural(data.size) && data.size > previous.size &&
+      natural(previous.mtime) && data.mtime >= previous.mtime;
+    var phaseChanged = sameTask && previous.phase && phase && !samePhase;
+    return { task:task, phase:phase, size:data.size, mtime:data.mtime, measurement:sample,
+      lastMeasurement:sample || prior || null, fresh:fresh,
+      activity:hadSample ? fresh && advanced : !!(freshBackupSample(data.mtime, data.now) && (logChanged || phaseChanged)) };
+  }
   function integrityProgress(content, now) {
     var text = normalizeLogForDisplay(content), start = Math.max(0, text.length - 32768);
     if (start > 0 && text[start - 1] !== '\n') { var newline = text.indexOf('\n', start); if (newline < 0) return null; start = newline + 1; }
@@ -199,6 +253,7 @@
     return (notices || []).filter(function (notice) { return notice !== legacyNotice && notice !== allSourcesNotice; }).concat(errors || []);
   }
   var core = { normalizeLogForDisplay: normalizeLogForDisplay, controlState: controlState, validStopTargetName: validStopTargetName, validStopTargetValue: validStopTargetValue, stopTargetSelection: stopTargetSelection, validateSettings: validateSettings, updateDirty: updateDirty, logViewport: logViewport, phaseLabel: phaseLabel, integrityProgress: integrityProgress, integrityProgressUpdate: integrityProgressUpdate, integrityOutcome: integrityOutcome, validReportBackupId: validReportBackupId, containerIssueMessages: containerIssueMessages, metadataLabel: metadataLabel, backupModeLabel: backupModeLabel, advancedMetadata: advancedMetadata, sourceSelection: sourceSelection, sourceIncluded: sourceIncluded, sourceDisplayGroup: sourceDisplayGroup, sourceNotices: sourceNotices };
+  core.backupProgressUpdate = backupProgressUpdate;
   if (typeof module !== 'undefined' && module.exports) module.exports = core;
   if (!root.document) return;
   var document = root.document;
@@ -207,6 +262,7 @@
   var initial = {}, changed = {}, pendingDraft = app.dataset.pendingSettings === '1';
   var currentTask = (document.getElementById('task-monitor') || {}).dataset.activeTask || '';
   var integrityRecords = new Map(), reducedMotion = root.matchMedia ? root.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  var backupRecords = new Map(), taskSelectionEpoch = 0;
   var userSelectedTask = false, taskInFlight = false, overviewInFlight = false, followLog = true, finalTask = '';
   var overviewEpoch = 0, overviewRefreshPending = false;
   var csrfRefresh = null, busyForms = new WeakSet(), busyCount = 0, pendingImport = false, intentionalNavigation = false;
@@ -394,7 +450,7 @@
     if (!content) return;
     var hadFocus = content.contains(document.activeElement), toggle = viewToggle(id);
     content.hidden = !visible;
-    if (id === 'task-monitor' && !visible) { stopIntegrityPulse(); cancelLiveReportRequest(); }
+    if (id === 'task-monitor' && !visible) { clearBackupProgress(); stopIntegrityPulse(); cancelLiveReportRequest(); }
     if (toggle) {
       toggle.setAttribute('aria-expanded', visible ? 'true' : 'false');
       if (id === 'task-monitor') toggle.textContent = visible ? 'Live-Status ausblenden' : 'Live-Status anzeigen';
@@ -925,7 +981,8 @@
     if (task === currentTask) return;
     cancelLiveReportRequest();
     if (displayedVerification && displayedVerification.task) { discardReportContent(); setView('operation-result', false, false); }
-    currentTask = task; finalTask = ''; followLog = true; byId('task-log').textContent = 'Log wird geladen...';
+    currentTask = task; ++taskSelectionEpoch; finalTask = ''; followLog = true; byId('task-log').textContent = 'Log wird geladen...';
+    clearBackupProgress();
     byId('integrity-report-form').hidden = true; byId('integrity-report-form').elements.backup_id.value = ''; delete byId('integrity-report-form').dataset.reportTask;
     stopIntegrityPulse();
     byId('integrity-progress-panel').hidden = true; byId('integrity-result').hidden = true;
@@ -980,6 +1037,48 @@
   }
   function stopIntegrityPulse() {
     var dot = byId('integrity-activity-dot'); if (dot) dot.classList.remove('is-pulsing');
+  }
+  function stopBackupPulse() {
+    var dot = byId('backup-activity-dot');
+    dot.classList.remove('is-pulsing'); dot.hidden = true;
+  }
+  function clearBackupProgress() {
+    stopBackupPulse();
+    byId('backup-progress-panel').hidden = true;
+    var bar = byId('backup-progress'); bar.hidden = true; bar.removeAttribute('value');
+    byId('backup-progress-title').textContent = '';
+    byId('backup-progress-detail').textContent = '';
+  }
+  function renderBackupStatus(task, data, content) {
+    var update = backupProgressUpdate(backupRecords.get(task), task, data, content);
+    if (update) backupRecords.set(task, update);
+    if (!update || document.hidden || byId('task-monitor-content').hidden) { clearBackupProgress(); return; }
+    var panel = byId('backup-progress-panel'), bar = byId('backup-progress'), dot = byId('backup-activity-dot');
+    var p = update.measurement, determinate = update.fresh && p.total > 0;
+    panel.hidden = false; bar.hidden = !determinate;
+    byId('backup-progress-title').textContent = (p && {
+      source_entries:'Quellliste zusammenstellen', archive_bytes:'Portables Archiv schreiben',
+      repository_entries:'Quellliste für den Repository-Sicherungsstand prüfen', repository_bytes:'Daten im Repository-Sicherungslauf verarbeiten',
+      rsync_entries:'Dateiliste mit rsync abarbeiten'
+    }[p.metric]) || (update.phase ? phaseLabel(update.phase) : 'Backup läuft');
+    var detail;
+    if (determinate) {
+      var percent = Math.floor(p.done / p.total * 100); bar.value = percent;
+      detail = percent + ' % der Liste (' + p.done.toLocaleString('de-CH') + ' von ' + p.total.toLocaleString('de-CH') +
+        ' Einträgen ' + (p.metric === 'repository_entries' ? 'geprüft' : 'bearbeitet') + '). Kein Gesamtfortschritt des Backups.';
+    } else {
+      bar.removeAttribute('value');
+      if (p && !update.fresh) detail = 'Seit ' + (data.now - p.updated_at) + ' Sekunden keine neue Messung. Der Vorgang kann ohne neue Ausgabe weiterarbeiten.';
+      else if (p) {
+        var count = p.done.toLocaleString('de-CH');
+        detail = ({source_entries:count + ' Einträge erfasst', archive_bytes:byteLabel(p.done) + ' ins Archiv geschrieben',
+          repository_bytes:byteLabel(p.done) + ' verarbeitet', repository_entries:count + ' Einträge geprüft'})[p.metric] +
+          '. Kein Prozentwert für diesen Schritt verfügbar.';
+      } else detail = 'Für diesen Schritt liegt kein aktueller Messwert vor. Neue Protokollausgabe kann Aktivität zeigen; die Restdauer ist nicht bekannt.';
+    }
+    byId('backup-progress-detail').textContent = detail;
+    if (determinate || !update.activity || (reducedMotion && reducedMotion.matches)) stopBackupPulse();
+    else { stopBackupPulse(); dot.hidden = false; void dot.offsetWidth; dot.classList.add('is-pulsing'); }
   }
   function cancelLiveReportRequest() {
     if (!liveReportRequest) return;
@@ -1047,15 +1146,16 @@
     age.textContent = stale ? 'Seit ' + seconds + ' Sekunden keine neue Fortschrittsmeldung. Das kann bei langen Lese- oder Prüfschritten vorkommen; eine fortlaufende Verarbeitung ist damit nicht bestätigt.' : 'Letzte Fortschrittsmeldung vor ' + seconds + ' Sekunden. Die Anzeige basiert auf tatsächlichen Arbeitsschritten.';
   }
   async function pollTask() {
-    if (!currentTask || taskInFlight) return; var task = currentTask; taskInFlight = true;
+    if (!currentTask || taskInFlight) return; var task = currentTask, epoch = taskSelectionEpoch; taskInFlight = true;
     try {
-      var data = await request('task-status', { task: task }); if (task !== currentTask) return;
+      var data = await request('task-status', { task: task }); if (epoch !== taskSelectionEpoch) return;
       var state = data.state || 'running', terminal = /^(finished|failed|cleanup_failed|stopped|interrupted|error)$/.test(state);
       byId('task-state').className = 'task-state state-' + state;
       byId('task-state').textContent = taskName(task) + ' ' + taskStateLabel(state);
       byId('task-heartbeat').textContent = (data.phase ? 'Phase: ' + phaseLabel(data.phase) + '. ' : '') + (terminal ? 'Die Eingaben auf dieser Seite bleiben erhalten.' : 'Letzte Log-Aktualisierung vor ' + Math.max(0, Number(data.now || 0) - Number(data.mtime || 0)) + ' Sekunden.');
       renderContainerIssues(data.container_issues);
       var content = ''; try { content = new TextDecoder().decode(Uint8Array.from(root.atob(data.content_b64 || ''), function (char) { return char.charCodeAt(0); })); } catch (ignore) { content = data.content || ''; }
+      renderBackupStatus(task, data, content);
       renderIntegrityStatus(task, state, data.phase || '', content, Number(data.now || 0), data.verification_backup_id);
       var log = byId('task-log'), left = log.scrollLeft, top = log.scrollTop, atEnd = followLog && logViewport(log.scrollTop, log.clientHeight, log.scrollHeight);
       var normalized = normalizeLogForDisplay(content) || data.error || 'Noch keine Logausgabe vorhanden.';
@@ -1066,8 +1166,8 @@
       byId('stop-task-form').hidden = terminal || task.indexOf('backup-') !== 0;
       byId('stop-task-form').querySelector('[name="task"]').value = task;
       if (terminal && finalTask !== task) { finalTask = task; fragment('backup-list', byId('backup-list-body')); overview(); }
-    } catch (error) { if (task !== currentTask) return; stopIntegrityPulse(); byId('task-heartbeat').textContent = 'Status momentan nicht erreichbar; der Vorgang kann weiterlaufen. Automatischer neuer Versuch folgt.'; byId('integrity-progress').hidden = true; }
-    finally { taskInFlight = false; }
+    } catch (error) { if (epoch !== taskSelectionEpoch) return; clearBackupProgress(); stopIntegrityPulse(); byId('task-heartbeat').textContent = 'Status momentan nicht erreichbar; der Vorgang kann weiterlaufen. Automatischer neuer Versuch folgt.'; byId('integrity-progress').hidden = true; }
+    finally { taskInFlight = false; if (epoch !== taskSelectionEpoch) pollTask(); }
   }
   function setBusy(form, busy) {
     if (busy) { busyForms.add(form); busyCount += 1; } else { busyForms.delete(form); busyCount = Math.max(0, busyCount - 1); }
@@ -1308,8 +1408,9 @@
   root.addEventListener('pagehide', function () { if (reportDownloadUrl) URL.revokeObjectURL(reportDownloadUrl); });
   root.addEventListener('focus', function () { refreshCSRF().catch(function () {}); overview(); });
   byId('integrity-activity-dot').addEventListener('animationend', stopIntegrityPulse);
-  if (reducedMotion && reducedMotion.addEventListener) reducedMotion.addEventListener('change', stopIntegrityPulse);
-  document.addEventListener('visibilitychange', function () { if (document.hidden) stopIntegrityPulse(); else { refreshCSRF().catch(function () {}); overview(); pollTask(); } });
+  byId('backup-activity-dot').addEventListener('animationend', stopBackupPulse);
+  if (reducedMotion && reducedMotion.addEventListener) reducedMotion.addEventListener('change', function () { stopIntegrityPulse(); stopBackupPulse(); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) { clearBackupProgress(); stopIntegrityPulse(); } else { refreshCSRF().catch(function () {}); overview(); pollTask(); } });
   // The native fragment works before JS. On a fresh navigation, it can drift
   // out of view when the async backup table or other panels above it grow.
   // Repair only this explicit landing, never Back/Forward or a user's scroll.

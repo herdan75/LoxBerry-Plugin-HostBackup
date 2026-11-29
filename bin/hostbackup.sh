@@ -3641,7 +3641,7 @@ create_backup() {
     task_state_write "$task" running selecting_sources "$log_file" "$$" ""
     log "Preparing explicit file list for selected local volumes and network shares" | tee -a "$log_file"
     source_list="$state_dir/source-files.nul"
-    (umask 077; set -o noclobber; python3 "$LBP_BINDIR/hostbackup-sources.py" files --config "$CONFIG_FILE" --excludes "$exclude_file" --loxberry-home "$LBHOMEDIR" --report "$source_report" "${source_options[@]}" > "$source_list") 2>> "$log_file" || return 18
+    (umask 077; set -o noclobber; python3 "$LBP_BINDIR/hostbackup-sources.py" files --config "$CONFIG_FILE" --excludes "$exclude_file" --loxberry-home "$LBHOMEDIR" --report "$source_report" --progress "${source_options[@]}" > "$source_list") 2>> "$log_file" || return 18
     [ -s "$source_list" ] || { log "ERROR: Source file list is empty" | tee -a "$log_file"; return 18; }
     (umask 077; set -o noclobber; cat -- "$source_report" > "$control_dir/source-selection.json") || return 18
     if portable_snapshot; then
@@ -3673,7 +3673,7 @@ create_backup() {
     repository_candidate="$state_dir/repository-candidate.json"
     lineage="$(printf '%s' "$source_plan_json" | python3 -c 'import hashlib,json,sys; d=json.load(sys.stdin); print(hashlib.sha256(json.dumps(d["selection"],sort_keys=True).encode()).hexdigest())')"
     log "Creating portable repository snapshot; unchanged data blocks are reused" | tee -a "$log_file"
-    (umask 077; repository_helper backup --backup-id "$backup_id" --files-from "$source_list" --lineage "$lineage" > "$repository_candidate") 2>> "$log_file"
+    (umask 077; repository_helper backup --backup-id "$backup_id" --files-from "$source_list" --lineage "$lineage" --progress > "$repository_candidate") 2>> "$log_file"
     rsync_status=$?
     # stdout is a bounded machine receipt, not progress or secret material.
     [ "$rsync_status" -ne 0 ] || python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d["summary"]))' "$repository_candidate" | tee -a "$log_file"
@@ -3686,7 +3686,7 @@ create_backup() {
     if [ "$selection_active" = true ]; then
       tar_receipt="$state_dir/tar-result.json"
       python3 "$LBP_BINDIR/hostbackup-tar.py" --archive "$target/rootfs.tar" --files-from "$source_list" \
-        --source-report "$source_report" --state-dir "$state_dir" --receipt "$tar_receipt" 2>&1 | tee -a "$log_file"
+        --source-report "$source_report" --state-dir "$state_dir" --receipt "$tar_receipt" --progress 2>&1 | tee -a "$log_file"
       copy_pipeline=("${PIPESTATUS[@]}")
       rsync_status=${copy_pipeline[0]}
       if [ -f "$tar_receipt" ] && [ ! -L "$tar_receipt" ]; then
@@ -3750,6 +3750,7 @@ create_backup() {
   set -e
   copy_exit_status="$rsync_status"
   [ -z "$tar_raw_exit_status" ] || copy_exit_status="$tar_raw_exit_status"
+  task_state_write "$task" running checking_sources "$log_file" "$$" ""
   if ! watchdog_guard_check >> "$log_file" 2>&1; then
     source_verify_status=20
     rsync_status=20
@@ -3788,6 +3789,7 @@ create_backup() {
   write_control_marker "$state_dir/post-hook.done"
   verify_backup_target "$root" true
 
+  task_state_write "$task" running calculating_size "$log_file" "$$" ""
   log "Calculating backup size and file count" | tee -a "$log_file"
   finished="$(date -Iseconds)"
   size="$(calculate_size "$target")"
@@ -3853,6 +3855,7 @@ create_backup() {
   fi
 
   if [ "$(json_get_bool create_export_after_backup)" = "true" ]; then
+    task_state_write "$task" running archiving "$log_file" "$$" ""
     log "Creating export archive for finalized backup $backup_id" | tee -a "$log_file"
     set +e
     export_backup "$backup_id" 2>&1 | tee -a "$log_file"

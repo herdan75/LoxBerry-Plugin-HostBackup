@@ -182,6 +182,7 @@ python3() {
         --loxberry-home) home="$2"; shift 2 ;;
         --config) config="$2"; shift 2 ;;
         --omit-sockets) shift ;;
+        --progress) [ "$action" = files ] || return 99; shift ;;
         --for-rsync) for_rsync=true; shift ;;
         *) return 99 ;;
       esac
@@ -806,7 +807,7 @@ recover_restart_journals --scheduled
             with self.subTest(prune_status=prune_status):
                 result = self.run_shell(PREFLIGHT_MOCKS + r'''
 preflight_backup() { printf '{"status":"ok"}\n'; }
-json_get_bool() { echo false; }
+json_get_bool() { if [ "$1" = create_export_after_backup ]; then echo true; else echo false; fi; }
 write_backup_marker() { :; }
 write_manifest() { printf '{"status":"%s"}\n' "$3" > "$1/manifest.json"; }
 stop_backup_targets() { :; }
@@ -821,6 +822,7 @@ rsync() {
 calculate_size() { echo 12; }
 calculate_files() { echo 1; }
 validate_completed_backup() { cp "$TASK_DIR/backup-test-$PRUNE_STATUS.log.json" "$TEST_ROOT/validation-state.json"; }
+export_backup() { cp "$TASK_DIR/backup-test-$PRUNE_STATUS.log.json" "$TEST_ROOT/export-state.json"; }
 prune_old_backups() {
   cp "$TASK_DIR/backup-test-$PRUNE_STATUS.log.json" "$TEST_ROOT/retention-state.json"
   return "$PRUNE_STATUS"
@@ -828,9 +830,11 @@ prune_old_backups() {
 create_backup "test-$PRUNE_STATUS"
 ''', (*JOURNAL_FUNCTIONS, "create_backup"), {"PRUNE_STATUS": str(prune_status)})
                 validation = json.loads((self.root / "validation-state.json").read_text())
+                exporting = json.loads((self.root / "export-state.json").read_text())
                 retention = json.loads((self.root / "retention-state.json").read_text())
                 final = json.loads((self.root / f"state/tasks/backup-test-{prune_status}.log.json").read_text())
                 self.assertEqual((validation["state"], validation["phase"]), ("running", "validating"))
+                self.assertEqual((exporting["state"], exporting["phase"]), ("running", "archiving"))
                 self.assertEqual((retention["state"], retention["phase"]), ("running", "retention"))
                 self.assertEqual((final["state"], final["phase"]), ("finished", "complete"))
                 if prune_status:

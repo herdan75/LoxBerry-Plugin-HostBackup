@@ -517,6 +517,17 @@ def write_report(path, report):
         os.fsync(handle.fileno())
 
 
+def write_file_list(paths, output, progress=None):
+    """Count exactly the entries delivered to this transport, in the same pass."""
+    count = 0
+    for count, path in enumerate(paths, 1):
+        output.write(os.fsencode(path) + b"\0")
+        if progress is not None:
+            progress.update(count)
+    if progress is not None:
+        progress.update(count, force=True)
+
+
 def mount_identity(mounts, legacy=False):
     result = []
     for item in mounts:
@@ -668,12 +679,15 @@ def main(argv=None):
                         help="For portable repository files only: omit lstat-confirmed Unix sockets; requires --report")
     parser.add_argument("--for-rsync", action="store_true",
                         help="For files action only: root metadata is implied, never enumerate root again in rsync")
+    parser.add_argument("--progress", action="store_true", help="Report selected entry counts on stderr")
     args = parser.parse_args(argv)
     try:
         if args.omit_sockets and (args.action != "files" or not args.report):
             raise SourceError("--omit-sockets ist nur fuer files mit --report erlaubt.")
         if args.for_rsync and (args.action != "files" or args.omit_sockets):
             raise SourceError("--for-rsync ist nur fuer files ohne --omit-sockets erlaubt.")
+        if args.progress and args.action != "files":
+            raise SourceError("--progress ist nur fuer files erlaubt.")
         if args.verification_report and args.action != "verify":
             raise SourceError("--verification-report ist nur fuer verify erlaubt.")
         if args.action == "verify":
@@ -699,8 +713,13 @@ def main(argv=None):
                 paths = enumerate_files(plan, omit_sockets=args.omit_sockets)
                 if args.for_rsync:
                     paths = rsync_list_entries(paths)
-                for path in paths:
-                    sys.stdout.buffer.write(os.fsencode(path) + b"\0")
+                progress = None
+                if args.progress:
+                    spec = importlib.util.spec_from_file_location("hostbackup_progress", Path(__file__).with_name("hostbackup-progress.py"))
+                    activity = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(activity)
+                    progress = activity.BackupProgress("selecting_sources", "source_entries")
+                write_file_list(paths, sys.stdout.buffer, progress)
                 # Detect source mounts changed while building the list, before
                 # its caller is allowed to start the actual copy.
                 verify_mounts(plan, read_mounts())

@@ -381,6 +381,7 @@ python3() {
         --state-dir) state="$2" ;;
         --files-from) files="$2" ;;
         --source-report) report="$2" ;;
+        --progress) shift; continue ;;
         *) return 95 ;;
       esac
       shift 2
