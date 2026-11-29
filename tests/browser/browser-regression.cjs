@@ -591,11 +591,12 @@ async function checkBackupProgress(browser,base) {
   for(const [view,width,height] of [['desktop',1440,1000],['mobile',390,844]]) {
     const page=await browser.newPage({viewport:{width,height}});page.on('pageerror',error=>errors.push(error.message));
     const panel=page.locator('#backup-progress-panel'),bar=page.locator('#backup-progress'),dot=page.locator('#backup-activity-dot');
-    let selected=full,now=100,log='',phase='copying',state='running',mtime=100,statusError=false;
+    let selected=full,now=100,log='',phase='copying',state='running',mtime=100,statusError=false,statusGate=null;
     const sample=(content,nextPhase='copying',newLog=false)=>{log=(newLog?'':log)+content;phase=nextPhase;mtime=++now;};
     await page.route(url=>['task-overview','task-status'].includes(url.searchParams.get('action')),async route=>{
       const u=new URL(route.request().url()),id=u.searchParams.get('task');
       if(u.searchParams.get('action')==='task-overview')return route.fulfill({json:{active_task:full,tasks:ids.map(task=>({task,state:task===selected?state:'finished'})),target:{}}});
+      if(statusGate)await statusGate;
       if(statusError)return route.fulfill({status:503,json:{error:'fixture temporarily unavailable'}});
       return route.fulfill({json:{task:id,state,phase,now,mtime,size:Buffer.byteLength(log),content_b64:Buffer.from(log).toString('base64')}});
     });
@@ -629,7 +630,20 @@ async function checkBackupProgress(browser,base) {
       sample(rsync(99,''));await poll();await noBar('A per-file byte percentage is never backup or file-list progress');
       assert.equal(await dot.isVisible(),true,'New native copy output still signals activity without a denominator');
       sample(rsync(7,'to-chk=2/8'));await poll();await shownPercent(75);
-      now+=90;await poll();await noBar('An old file-list percentage does not imply ongoing activity');
+      // Only two seconds of the last reading's lifetime remain. Hold the next
+      // HTTP response: expiry must work even when no further poll completes.
+      sample(rsync(7,'to-chk=1/8'));now+=29;await poll();await shownPercent(87);
+      let release;statusGate=new Promise(resolve=>{release=resolve;});
+      const pending=page.waitForRequest(request=>new URL(request.url()).searchParams.get('action')==='task-status');
+      const reply=page.waitForResponse(response=>new URL(response.url()).searchParams.get('action')==='task-status');
+      try {
+        await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));await pending;
+        await bar.waitFor({state:'hidden',timeout:6000});
+        await noBar('A stalled status request cannot keep an expired file-list bar');
+        assert.match(await panel.innerText(),/30 Sekunden keine neue Messung/);
+        await noPulse('Expiring a sample does not signal new work');
+      } finally {now+=90;statusGate=null;release();await (await reply).finished();await flush();}
+      await noBar('An old file-list percentage does not imply ongoing activity');
       sample(rsync(7,'to-chk=0/8'));await poll();await shownPercent(100);
       assert.match(await page.locator('#task-state').innerText(),/läuft/i,'Finishing the file list does not finish the backup');
       sample('','validating');await poll();await noBar('A prior copy percentage cannot spill into validation');

@@ -118,7 +118,7 @@
       {metric:'rsync_entries', done:total-left, total:total, updated_at:mtime} : null;
   }
   function backupProgressUpdate(previous, task, data, content) {
-    if (!task.startsWith('backup-') || data.task !== task || data.state !== 'running' || !natural(data.now)) return null;
+    if (typeof task !== 'string' || !task.startsWith('backup-') || !data || data.task !== task || data.state !== 'running' || !natural(data.now)) return null;
     var phase = typeof data.phase === 'string' ? data.phase : '', sameTask = previous && previous.task === task;
     var samePhase = sameTask && previous.phase === phase, prior = samePhase && previous.lastMeasurement;
     var sample = backupMeasurement(content, phase, data.now, data.mtime), hadSample = !!sample, advanced = false;
@@ -262,7 +262,7 @@
   var initial = {}, changed = {}, pendingDraft = app.dataset.pendingSettings === '1';
   var currentTask = (document.getElementById('task-monitor') || {}).dataset.activeTask || '';
   var integrityRecords = new Map(), reducedMotion = root.matchMedia ? root.matchMedia('(prefers-reduced-motion: reduce)') : null;
-  var backupRecords = new Map(), taskSelectionEpoch = 0;
+  var backupRecords = new Map(), taskSelectionEpoch = 0, backupSampleExpiry;
   var userSelectedTask = false, taskInFlight = false, overviewInFlight = false, followLog = true, finalTask = '';
   var overviewEpoch = 0, overviewRefreshPending = false;
   var csrfRefresh = null, busyForms = new WeakSet(), busyCount = 0, pendingImport = false, intentionalNavigation = false;
@@ -1043,6 +1043,7 @@
     dot.classList.remove('is-pulsing'); dot.hidden = true;
   }
   function clearBackupProgress() {
+    root.clearTimeout(backupSampleExpiry);
     stopBackupPulse();
     byId('backup-progress-panel').hidden = true;
     var bar = byId('backup-progress'); bar.hidden = true; bar.removeAttribute('value');
@@ -1050,6 +1051,7 @@
     byId('backup-progress-detail').textContent = '';
   }
   function renderBackupStatus(task, data, content) {
+    root.clearTimeout(backupSampleExpiry);
     var update = backupProgressUpdate(backupRecords.get(task), task, data, content);
     if (update) backupRecords.set(task, update);
     if (!update || document.hidden || byId('task-monitor-content').hidden) { clearBackupProgress(); return; }
@@ -1077,6 +1079,14 @@
       } else detail = 'Für diesen Schritt liegt kein aktueller Messwert vor. Neue Protokollausgabe kann Aktivität zeigen; die Restdauer ist nicht bekannt.';
     }
     byId('backup-progress-detail').textContent = detail;
+    if (update.fresh) {
+      // A stalled next HTTP request must not keep an old reading looking live.
+      // This timer can only retire a sample; it never advances or animates it.
+      backupSampleExpiry = root.setTimeout(function () {
+        stopBackupPulse(); bar.hidden = true; bar.removeAttribute('value');
+        byId('backup-progress-detail').textContent = 'Seit über 30 Sekunden keine neue Messung. Der Vorgang kann ohne neue Ausgabe weiterarbeiten.';
+      }, (31 - (data.now - p.updated_at)) * 1000);
+    }
     if (determinate || !update.activity || (reducedMotion && reducedMotion.matches)) stopBackupPulse();
     else { stopBackupPulse(); dot.hidden = false; void dot.offsetWidth; dot.classList.add('is-pulsing'); }
   }
