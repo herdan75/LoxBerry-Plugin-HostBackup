@@ -526,6 +526,8 @@ if ($notice eq 'saved') {
   $message = 'Repository eingerichtet. Jetzt die Wiederherstellungsdatei herunterladen und ausserhalb dieses LoxBerry sicher aufbewahren.';
 } elsif ($notice eq 'repository_key_confirmed') {
   $message = 'Sichere Aufbewahrung der Wiederherstellungsdatei bestätigt. Vor einem Backup Einstellungen speichern und die Zielprüfung ausführen.';
+} elsif ($notice eq 'failure_acknowledged') {
+  $message = 'Hinweis zurückgesetzt. Es wurde nichts repariert oder gelöscht; Protokolle, Prüfergebnisse und offene Dienst-Wiederanläufe bleiben erhalten.';
 }
 
 my $requested_active_task = $q->param('active_task') || '';
@@ -610,6 +612,20 @@ if ($action eq 'restore-plan') {
   my ($status, $out) = run_shell(backend_cmd('restore-plan', $backup_id, $q->param('destination') || '/', $q->param('volume_map') || '[]'));
   reject_request($status == 5 ? '409 Conflict' : '400 Bad Request', $out || 'Restore-Vorschau fehlgeschlagen.') if $status != 0;
   json_response({ ok => JSON::PP::true, text => $out });
+}
+
+if ($action eq 'acknowledge-failure') {
+  reject_request('405 Method Not Allowed', 'Hinweise nur durch eine ausdrückliche POST-Bestätigung zurücksetzen.') unless $q->request_method eq 'POST';
+  reject_request('403 Forbidden', 'Sitzungsbestätigung abgelaufen. Bitte erneut versuchen.') unless valid_csrf_request();
+  my $token = $q->param('failure_token') || '';
+  reject_request('400 Bad Request', 'Ungueltige Fehlerbestätigung.') unless $token =~ /\A[a-f0-9]{64}\z/;
+  my ($status, $out) = run_shell(backend_cmd('acknowledge-failure', $token));
+  reject_request('409 Conflict', 'Der Fehlerhinweis hat sich geändert. Bitte die aktuelle Meldung prüfen.') if $status == 19;
+  my $result = eval { decode_json($out) };
+  reject_request('500 Internal Server Error', 'Der Hinweis konnte nicht zurückgesetzt werden. Protokolle und Wiederanläufe bleiben unverändert.')
+    unless $status == 0 && ref($result) eq 'HASH' && $result->{ok} && ($result->{failure_token} || '') eq $token;
+  json_response({ ok => JSON::PP::true, failure_token => $token, message => 'Hinweis zurückgesetzt. Es wurde nichts repariert oder gelöscht; Protokolle, Prüfergebnisse und offene Dienst-Wiederanläufe bleiben erhalten.' }) if $ajax_request;
+  redirect_with(msg => 'failure_acknowledged');
 }
 
 if ($action =~ /^(?:task-overview|source-info|backup-preview|storage-info|verification-report|inspect-backup|runtime-cleanup-preview)$/) {
@@ -2026,7 +2042,14 @@ print <<HTML;
 <h2>Übersicht</h2>
 <div class="panel-content">
 <div class="overview-grid" id="overview-values"><p>Letztes Backup und nächster Termin werden geladen...</p></div>
+<form data-ajax="false" method="post" id="acknowledge-failure-form" hidden>
+$csrf_html
+<input data-role="none" type="hidden" name="action" value="acknowledge-failure">
+<input data-role="none" type="hidden" name="failure_token" value="">
 <p class="overview-last-failure" id="overview-last-failure" hidden></p>
+<button data-role="none" type="submit" aria-describedby="acknowledge-failure-note">Hinweis zurücksetzen</button>
+<p class="muted" id="acknowledge-failure-note">Blendet nur diesen Hinweis aus. Es wird nichts repariert oder gelöscht; Protokolle, Prüfergebnisse und offene Dienst-Wiederanläufe bleiben erhalten.</p>
+</form>
 <details class="overview-details" id="overview-details">
 <summary>Details und Prüfaktionen</summary>
 <div class="overview-detail-grid" id="overview-detail-values"></div>

@@ -1155,6 +1155,12 @@ seinen Zustand nicht. Das Aufklappen startet keine Prüfung. Der letzte
 protokollierte Fehler und offene Dienst-Wiederanläufe bleiben auch bei
 geschlossenem Detailbereich sichtbar.
 
+**Unveröffentlichter Entwicklungsstand:** Mit **Hinweis zurücksetzen** lässt sich
+die Meldung zum letzten protokollierten Fehler dauerhaft bestätigen. Das löscht
+keine Protokolle und erklärt keinen fehlgeschlagenen Vorgang für erfolgreich.
+Ein neuer Fehler erscheint wieder; offene Dienst-Wiederanläufe bleiben unabhängig
+davon sichtbar und müssen weiterhin geklärt werden.
+
 **Ab 1.2.2-beta:** Geladene Prüfergebnisse, Aktionsmeldungen,
 Restore-Vorschauen und der Live-Status lassen sich vollständig schliessen und
 bei Bedarf wieder anzeigen. Automatische Aktualisierungen öffnen bewusst
@@ -1337,6 +1343,14 @@ Sicherungen bedeutet der erste Lauf nur **Prüfbasis erstellt**, nicht nachträg
 bewiesene Originaltreue. Die automatische Prüfung kontrolliert stündlich, ob nach
 dem gespeicherten Intervall (Standard: 7 Tage) eine Sicherung fällig ist, und prüft
 höchstens eine fällige Sicherung pro Aufruf. Ein Prüfbericht kann heruntergeladen werden.
+
+**Unveröffentlichter Entwicklungsstand:** Lesende Struktur- und Inhaltsprüfungen
+akzeptieren auch die von der Sicherung erhaltenen Linux-Spezialdateien. Bei FIFOs,
+Sockets und Gerätedateien werden Typ und Metadaten erfasst, nicht deren Inhalt
+geöffnet. Normale Dateien werden weiterhin per Prüfsumme verglichen. Die strengeren
+Import- und Restore-Regeln werden dadurch nicht gelockert. Enthält eine alte
+Prüfbasis nur unspezifische Spezialdatei-Einträge, weist der Bericht auf diese
+fehlende Typinformation hin; die alte Basis wird nicht automatisch überschrieben.
 
 **Ab 1.2.2-beta:** Bei **Prüfung mit Hinweis** lassen sich die einzelnen
 Hinweise und Prüfpunkte der gespeicherten Backup-Abschlussprüfung direkt am

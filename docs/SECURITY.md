@@ -336,6 +336,19 @@ erhalten einen eingeschränkten Status. Die generierte Prüfsummen-Sidecar wird
 atomar ersetzt und darf kein Symlink oder Hardlink auf eine andere Datei sein.
 Ein lokal plausibles Importarchiv beweist noch keine vollständige Originaltreue.
 
+Die rein lesende Struktur-/Inhaltsprüfung bestehender Sicherungen verwendet einen
+separaten Inspektionsmodus. Dieser akzeptiert bekannte FIFO-, Socket- und
+Gerätedatei-Typen im Verzeichnisbaum bzw. FIFO-/Geräte-Header im TAR, ohne sie zu
+öffnen oder zu extrahieren. Pfad-, Mount-, Kontrolldatei-, Mengen- und Formatprüfungen
+bleiben aktiv. Dieser Modus wird nicht zur Freigabe von Import oder Restore benutzt.
+Neue Integritätsbasen unterscheiden die konkreten Spezialdateitypen. Fehlende
+Typinformationen in alten Basen werden sichtbar gemeldet, nicht still ergänzt.
+
+Das Zurücksetzen des letzten Fehlerhinweises bestätigt nur dessen Anzeige. Die
+Originalprotokolle, Aufgabenstatus und Wiederanlaufjournale bleiben unverändert;
+offene Dienst-Wiederanläufe verlieren dadurch keine Schutzwirkung. Die Bestätigung
+ist eine CSRF-geschützte Schreibaktion, kein Löschen eines Fehlers oder Backups.
+
 Export- und Logdownloads lesen root-eigene Dateien über die begrenzte Backendaktion.
 Die Dateirechte werden dafür nicht aufgeweicht. Bei Exporten werden Inhalt und
 Manifest-Bezug vor den Download-Headern geprüft und derselbe offene Dateideskriptor

@@ -15,6 +15,22 @@ STYLE = (ROOT / "webfrontend" / "htmlauth" / "assets" / "style.css").read_text(
 
 
 class WebSecurityTests(unittest.TestCase):
+    def test_failure_acknowledgement_requires_post_csrf_and_exact_token(self) -> None:
+        handler = re.search(r"if \(\$action eq 'acknowledge-failure'\) \{.*?\n\}", CGI, re.DOTALL).group(0)
+        for guard in ("unless $q->request_method eq 'POST'", "unless valid_csrf_request()", r"/\A[a-f0-9]{64}\z/"):
+            self.assertIn(guard, handler)
+            self.assertLess(handler.index(guard), handler.index("run_shell(backend_cmd("))
+        self.assertIn("'409 Conflict'", handler)
+        form = re.search(r'<form\b[^>]*id="acknowledge-failure-form"[^>]*>.*?</form>', CGI, re.DOTALL).group(0)
+        self.assertIn('$csrf_html', form)
+        self.assertIn('name="failure_token"', form)
+        self.assertIn('nichts repariert oder gelöscht', form)
+        self.assertNotIn('name="backup_id"', form)
+        self.assertIn("if (epoch !== overviewEpoch) return", JS)
+        self.assertIn("body.set('failure_token', failureToken)", JS)
+        dispatcher = (ROOT / "bin/hostbackup-sudo.sh").read_text(encoding="utf-8")
+        self.assertRegex(dispatcher, r'acknowledge-failure\)\s*\[ "\$#" -eq 2 \] && \[\[ "\$2" =~ \^\[a-f0-9\]\{64\}\$ \]\]')
+
     def test_every_literal_post_form_contains_csrf_field(self) -> None:
         forms = re.findall(
             r'<form\b[^>]*method="post"[^>]*>.*?</form>', CGI, flags=re.IGNORECASE | re.DOTALL

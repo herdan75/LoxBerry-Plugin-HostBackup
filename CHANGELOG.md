@@ -15,6 +15,24 @@ validiert werden.
 
 ## [Unreleased]
 
+- Inhalts- und Strukturprüfung vorhandener Sicherungen von der strengen
+  Importprüfung trennen: zulässige Linux-Spezialdateien werden bei lesenden
+  Prüfungen nicht mehr pauschal abgewiesen. FIFOs, Sockets und Gerätedateien
+  werden nur anhand ihrer Metadaten geprüft, niemals als Datenstrom geöffnet.
+  Beim Dateihashing einen zwischenzeitlichen Wechsel zu einer FIFO abfangen,
+  ohne auf einen schreibenden Prozess zu warten.
+  Die Sicherheitsregeln vor Import und Wiederherstellung bleiben unverändert.
+- Spezialdateitypen in neuen Prüfbasis-Einträgen ausdrücklich unterscheiden.
+  Alte Vergleichsbasen ohne Typangabe werden nicht stillschweigend ersetzt oder
+  als vollständig geprüft ausgegeben; der Prüfbericht erklärt diese Einschränkung.
+- Den Hinweis auf den letzten protokollierten Fehler separat zurücksetzen können.
+  Protokolle, Aufgabenstatus, Prüfberichte und offene Dienst-Wiederanläufe bleiben
+  erhalten. Neue Fehlervorgänge werden weiterhin angezeigt.
+- Regressionstests für Spezialdateien, die vollständige Verifizierungs-Aufrufkette
+  und das dauerhafte Bestätigen der Fehleranzeige ergänzen. Noch nicht veröffentlicht.
+  Lokale Ergebnisse und offene Linux-/Live-Nachweise:
+  [Prüfnachweis](docs/VALIDATION-verification-and-error-notice.md).
+
 ## [1.2.5] - 2026-11-14
 
 - Reguläre Freigabe des seit 31.10.2026 veröffentlichten Vorabstands

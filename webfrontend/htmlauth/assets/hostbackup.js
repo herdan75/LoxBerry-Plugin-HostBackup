@@ -146,6 +146,7 @@
   var initial = {}, changed = {}, pendingDraft = app.dataset.pendingSettings === '1';
   var currentTask = (document.getElementById('task-monitor') || {}).dataset.activeTask || '';
   var userSelectedTask = false, taskInFlight = false, overviewInFlight = false, followLog = true, finalTask = '';
+  var overviewEpoch = 0, overviewRefreshPending = false;
   var csrfRefresh = null, busyForms = new WeakSet(), busyCount = 0, pendingImport = false, intentionalNavigation = false;
   var reportDownloadUrl = null;
   var viewOpeners = Object.create(null), reportSequence = 0, backupListSequence = 0;
@@ -728,9 +729,11 @@
     var input = byId('stop-task-form').querySelector('[name="task"]'); input.value = task; pollTask();
   }
   async function overview() {
-    if (overviewInFlight) return; overviewInFlight = true;
+    if (overviewInFlight) { overviewRefreshPending = true; return; } overviewInFlight = true;
+    var epoch = overviewEpoch;
     try {
       var data = await request('task-overview'), target = byId('overview-values'), details = byId('overview-detail-values');
+      if (epoch !== overviewEpoch) return; // An acknowledgement supersedes older in-flight polls.
       var active = data.active_task && typeof data.active_task === 'object' ? data.active_task.task : data.active_task;
       var failure = data.last_failure ? data.last_failure.task + ' · ' + data.last_failure.state : '';
       var failureIssues = containerIssueMessages(data.last_failure && data.last_failure.container_issues);
@@ -740,7 +743,11 @@
       }
       target.replaceChildren(); details.replaceChildren();
       byId('recover-services-form').hidden = !data.pending_service_recovery;
-      var failureNotice = byId('overview-last-failure'); failureNotice.hidden = !failure;
+      var failureNotice = byId('overview-last-failure'), failureForm = byId('acknowledge-failure-form');
+      var showFailure = !!failure && data.last_failure_acknowledged !== true;
+      failureNotice.hidden = !showFailure; failureForm.hidden = !showFailure;
+      failureForm.elements.failure_token.value = data.last_failure_token || '';
+      failureForm.querySelector('button[type="submit"]').disabled = !/^[a-f0-9]{64}$/.test(data.last_failure_token || '');
       failureNotice.replaceChildren(el('strong', 'Letzter protokollierter Fehler: '), document.createTextNode(failure));
       function appendValues(container, items) {
         items.forEach(function (item) {
@@ -762,7 +769,7 @@
       if (currentTask && !tasks.some(function (item) { return item.task === currentTask; })) { var extra = el('option', currentTask); extra.value = currentTask; select.append(extra); }
       select.value = currentTask;
     } catch (error) { if (!byId('overview-values').querySelector('strong')) byId('overview-values').textContent = 'Übersicht momentan nicht erreichbar. Sie wird erneut geladen.'; }
-    finally { overviewInFlight = false; }
+    finally { overviewInFlight = false; if (overviewRefreshPending) { overviewRefreshPending = false; overview(); } }
   }
   async function pollTask() {
     if (!currentTask || taskInFlight) return; var task = currentTask; taskInFlight = true;
@@ -793,6 +800,8 @@
   async function submitForm(form) {
     if (busyForms.has(form)) return false;
     var action = actionOf(form);
+    // Freeze the displayed notice before CSRF refresh; polling may reveal a new one meanwhile.
+    var failureToken = action === 'acknowledge-failure' ? form.elements.failure_token.value : '';
     if (action === 'backup' && !requireSaved()) return false;
     if (action === 'maintenance-preview' && !requireSaved()) return false;
     if (action === 'save-config') { var error = validateSettings(states(), repositoryForSettings()); if (error) { feedback(error, 'warning'); return false; } }
@@ -810,6 +819,7 @@
       // One synchronous snapshot: inputs may change while the token request is in flight.
       submitted = states();
       var body = new FormData(form); body.set('csrf_token', token);
+      if (action === 'acknowledge-failure') body.set('failure_token', failureToken);
       if (action === 'record-restore-test') {
         var testDate = new Date(body.get('tested_at'));
         if (!Number.isFinite(testDate.getTime())) throw new Error('Bitte einen gültigen Testzeitpunkt angeben.');
@@ -820,7 +830,15 @@
       feedback('Aktion wird ausgeführt. Eingaben bleiben bei einem Fehler erhalten.');
       var data = await request(action, {}, { method: 'POST', headers: { 'X-HostBackup-Request': '1', 'X-CSRF-Token': token }, body: multipart ? body : new URLSearchParams(body), timeout: multipart || /maintenance-run|save-config|restore-backup/.test(action) ? 3600000 : 120000 });
       if (data.requires_confirmation) { showPreflight(form, data); return false; }
-      if (action === 'save-config' || action === 'maintenance-config') {
+      if (action === 'acknowledge-failure') {
+        if (data.failure_token !== failureToken) throw new Error('Die Fehlerbestätigung konnte nicht zugeordnet werden. Bitte die aktuelle Meldung prüfen.');
+        overviewEpoch += 1;
+        if (form.elements.failure_token.value === failureToken) {
+          form.hidden = true; byId('overview-last-failure').hidden = true;
+          if (form.contains(document.activeElement)) byId('overview-details').querySelector('summary').focus({ preventScroll: true });
+        }
+        feedback(data.message, 'ok'); overview();
+      } else if (action === 'save-config' || action === 'maintenance-config') {
         Object.keys(submitted).forEach(function (name) { if (controls(name).some(function (item) { return item.form === form; })) { initial[name] = submitted[name]; updateDirty(initial, changed, name, controlState(controls(name)), new Date()); } });
         if (action === 'save-config') { pendingDraft = false; pendingImport = false; }
         renderDirty(); clearPreflight(); fragment('target-notice', byId('target-notice')); overview();
@@ -846,7 +864,12 @@
         fragment('backup-list', byId('backup-list-body')); overview(); pollTask();
       }
       return true;
-    } catch (error) { feedback(error.message + ' Deine Eingaben wurden nicht verworfen.', 'error'); if (outputSequence === reportSequence) renderRequestError(error, opener); return false; }
+    } catch (error) {
+      feedback(error.message + ' Deine Eingaben wurden nicht verworfen.', 'error');
+      if (action === 'acknowledge-failure') { overviewEpoch += 1; overview(); }
+      else if (outputSequence === reportSequence) renderRequestError(error, opener);
+      return false;
+    }
     finally { setBusy(form, false); }
   }
   document.addEventListener('submit', async function (event) {

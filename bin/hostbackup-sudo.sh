@@ -39,6 +39,9 @@ case "$action" in
   task-status|task-log)
     [ "$#" -ge 2 ] && [ "$#" -le 3 ] || fail "invalid task query"
     ;;
+  acknowledge-failure)
+    [ "$#" -eq 2 ] && [[ "$2" =~ ^[a-f0-9]{64}$ ]] || fail "invalid failure notice token"
+    ;;
   stop|export-info|start-export|delete-export|delete|preflight-restore|download-export|download-log|inspect-backup|verification-report|verify-backup|recovery-sheet|maintenance-config|maintenance-run|runtime-cleanup-run)
     [ "$#" -eq 2 ] || fail "invalid arguments for $action"
     ;;

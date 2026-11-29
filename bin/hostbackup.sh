@@ -1043,6 +1043,11 @@ task_state_write() {
       pid => 0 + ($pid || 0), process_start_ticks => $ticks || "",
       updated_at => time(),
     };
+    if (!$record_only && $state eq "failed" && $phase eq "process_missing") {
+      # Keep the identity of the observation already shown by task-overview.
+      $data->{process_missing_origin} = ref($previous->{process_missing_origin}) eq "HASH"
+        ? $previous->{process_missing_origin} : {map { $_ => $previous->{$_} } qw(updated_at pid process_start_ticks)};
+    }
     $data->{exit_status} = 0 + $exit_status if !$record_only && defined($exit_status) && length($exit_status);
     @issues = () if !$record_only && $state eq "queued";
     delete $data->{container_issues};
@@ -4495,7 +4500,8 @@ validate_import_archive() {
 }
 
 inspect_backup_directory() {
-  local target="$1" max_bytes="${2:-9223372036854775807}"
+  local target="$1" max_bytes="${2:-9223372036854775807}" inspection_mode="${3:---backup-dir}"
+  case "$inspection_mode" in --backup-dir|--inspect-backup-dir) ;; *) return 11 ;; esac
   if [ "$(manifest_field "$target/manifest.json" backup.storage_format 2>/dev/null || true)" = portable-repository ]; then
     local root id expected
     root="$(backup_root)"; id="${target##*/}"
@@ -4504,7 +4510,13 @@ inspect_backup_directory() {
     maintenance_helper repository-check "$root" "$id"
     return
   fi
-  python3 "$LBP_BINDIR/validate-import-archive.py" --backup-dir --json "$target" "$max_bytes"
+  python3 "$LBP_BINDIR/validate-import-archive.py" "$inspection_mode" --json "$target" "$max_bytes"
+}
+
+inspect_backup_contents() {
+  # Read-only structure/content checks may encounter legitimate special files
+  # preserved by rsync/tar. Import and restore retain the strict default above.
+  inspect_backup_directory "$1" "${2:-9223372036854775807}" --inspect-backup-dir
 }
 
 write_import_validation() {
@@ -5195,7 +5207,7 @@ maintenance_action() {
   case "$action" in
     storage) maintenance_helper storage "$root" ;;
     protect) maintenance_helper protect "$root" "$backup_id" "${3:?true or false required}" ;;
-    inspect) inspect_backup_directory "$(safe_backup_target "$root" "$backup_id")" ;;
+    inspect) inspect_backup_contents "$(safe_backup_target "$root" "$backup_id")" ;;
     report) maintenance_helper integrity "$root" "$backup_id" --report ;;
     record-restore-test)
       maintenance_helper record-restore-test "$root" "$backup_id" --result "${3:?RESULT required}" --tested-at "${4:?DATE required}" --note "${5:-}" ;;
@@ -5234,7 +5246,7 @@ integrity_worker() {
   log_file="$TASK_LOG_DIR/$task"
   task_state_write "$task" running verifying "$log_file" "$$" ""
   install_task_failure_trap "$task" "$log_file"
-  inspect_backup_directory "$target"
+  inspect_backup_contents "$target"
   report="$(maintenance_helper integrity "$root" "$backup_id" --verify)"
   printf '%s\n' "$report"
   status="$(printf '%s' "$report" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')"
@@ -5262,6 +5274,12 @@ task_overview() {
   root="$(backup_root)"
   verify_backup_target "$root" false >/dev/null 2>&1 || root=""
   python3 "$LBP_BINDIR/hostbackup-overview.py" overview --config "$CONFIG_FILE" --root "$root" --state "$ROOT_STATE_DIR"
+}
+
+acknowledge_failure() {
+  require_root_for_write || return $?
+  [[ "${1:-}" =~ ^[a-f0-9]{64}$ ]] || { echo "Invalid failure notice token." >&2; return 64; }
+  python3 "$LBP_BINDIR/hostbackup-overview.py" acknowledge-failure --state "$ROOT_STATE_DIR" --failure-token "$1"
 }
 
 backup_preview() {
@@ -5295,6 +5313,7 @@ Actions:
   schedule-run           Run configured schedule with monthly fallback logic
   recover-services [--scheduled] Retry recovery journals; scheduled mode silently skips a busy operation lock
   task-overview          Show current/history tasks, target and next scheduled start
+  acknowledge-failure TOKEN  Hide exactly this historical notice; keep evidence and recovery
   backup-preview         Show saved sources, excludes and snapshot reference
   repository-status     Show portable repository readiness without exposing keys
   repository-init       Initialise repository at the saved registered target
@@ -5367,6 +5386,7 @@ case "$action" in
   recover-services) shift; recover_restart_journals "$@" ;;
   tasks) list_tasks ;;
   task-overview) task_overview ;;
+  acknowledge-failure) shift; acknowledge_failure "${1:?TOKEN required}" ;;
   backup-preview) acquire_operation_lock shared || exit $?; backup_preview ;;
   storage-info) maintenance_action storage ;;
   inspect-backup) shift; maintenance_action inspect "${1:?BACKUP_ID required}" ;;

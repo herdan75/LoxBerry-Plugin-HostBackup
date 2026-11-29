@@ -4,6 +4,9 @@
 The archive's validation report is a declaration, never proof of completeness.
 --backup-dir inspects the actual extracted data; the backend installs its report
 atomically after this process succeeds.
+--inspect-backup-dir is a read-only inspection of an existing backup. It permits
+known special data entries without opening/extracting them; it must never replace
+the stricter validation used before importing or restoring data.
 """
 import argparse
 import datetime
@@ -40,7 +43,7 @@ def safe_path(raw):
     return path
 
 
-def validate_members(members, limit, expected_top):
+def validate_members(members, limit, expected_top, allow_special=False):
     seen, symlinks, regular_files, directories = set(), set(), set(), set()
     hardlinks = {}
     total = count = member_count = 0
@@ -67,7 +70,13 @@ def validate_members(members, limit, expected_top):
         if total > limit:
             fail("Archive exceeds the configured expanded-size limit.")
         if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
-            fail("Archive contains unsupported special files or member types.")
+            # Inspection never extracts or reads device/FIFO payloads. Foreign
+            # archives still use the default strict policy before extraction.
+            known_special = member.isfifo() or member.ischr() or member.isblk()
+            if not allow_special or not known_special:
+                fail(f"Archive contains unsupported special files or member types: {normalized!r}.")
+            if member.size != 0 or (member.isdev() and (member.devmajor < 0 or member.devminor < 0)):
+                fail(f"Archive contains invalid special-file metadata: {normalized!r}.")
         if expected_top is not None:
             # Sidecars must never redirect a later privileged read or write.
             # Regular sidecars are allowed so a previously imported backup can
@@ -140,7 +149,7 @@ def validate_outer(archive, limit):
     return top, result["expanded_size"]
 
 
-def validate_rootfs_tar(archive, limit):
+def validate_rootfs_tar(archive, limit, allow_special=False):
     # HostBackup creates padded tar containers. tarfile alone can accept seeks
     # beyond a truncated file, so also verify the physical end marker and size.
     with open(archive, "rb") as source:
@@ -164,7 +173,7 @@ def validate_rootfs_tar(archive, limit):
                 if member.offset_data + stored_size > size - 1024:
                     fail("Portable rootfs archive contains truncated file data.")
                 yield member
-        result = validate_members(bounded_members(), limit, None)
+        result = validate_members(bounded_members(), limit, None, allow_special=allow_special)
     require_payload(result["files"] | result["hardlinks"].keys())
     return result
 
@@ -188,7 +197,7 @@ def positive_integer(value, name):
     return value
 
 
-def inspect_directory(rootfs, limit):
+def inspect_directory(rootfs, limit, allow_special=False):
     if not stat.S_ISDIR(rootfs.lstat().st_mode):
         fail("Imported rootfs must be a real directory.")
     files, stack = set(), [rootfs]
@@ -211,14 +220,20 @@ def inspect_directory(rootfs, limit):
                     files.add(pathlib.Path(entry.path).relative_to(rootfs).as_posix())
                     total += info.st_size
                 elif not stat.S_ISLNK(info.st_mode):
-                    fail("Imported rootfs contains unsupported special files.")
+                    known_special = (stat.S_ISFIFO(info.st_mode) or stat.S_ISSOCK(info.st_mode)
+                                     or stat.S_ISCHR(info.st_mode) or stat.S_ISBLK(info.st_mode))
+                    if not allow_special or not known_special:
+                        relative = pathlib.Path(entry.path).relative_to(rootfs).as_posix()
+                        fail(f"Imported rootfs contains unsupported special files: {relative!r}.")
+                    # Only lstat metadata is inspected. In particular, never
+                    # open a FIFO, socket or device to calculate a checksum.
                 if total > limit:
                     fail("Imported rootfs exceeds the configured expanded-size limit.")
     require_payload(files)
     return len(files), total
 
 
-def validate_backup_dir(directory, limit):
+def validate_backup_dir(directory, limit, allow_special=False):
     directory = pathlib.Path(directory)
     if not stat.S_ISDIR(directory.lstat().st_mode):
         fail("Imported backup must be a real directory.")
@@ -266,10 +281,10 @@ def validate_backup_dir(directory, limit):
     expected_files = positive_integer(manifest.get("files_count"), "files_count")
     positive_integer(manifest.get("size_bytes"), "size_bytes")
     if storage_format == "directory":
-        actual_files, logical_bytes = inspect_directory(rootfs, limit)
+        actual_files, logical_bytes = inspect_directory(rootfs, limit, allow_special=allow_special)
         counted_entries = actual_files
     else:
-        result = validate_rootfs_tar(container, limit)
+        result = validate_rootfs_tar(container, limit, allow_special=allow_special)
         actual_files = len(result["files"]) + len(result["hardlinks"])
         logical_bytes = result["expanded_size"]
         # Existing portable manifests count tar -tf entries, including root,
@@ -293,7 +308,8 @@ def validate_backup_dir(directory, limit):
                        "value": "Metadatenumfang nicht nachweisbar"})
     return {"schema_version": 1, "backup_id": top, "status": status,
             "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "validation_source": "local-import-inspection", "metadata_mode": profile,
+            "validation_source": "local-backup-inspection" if allow_special else "local-import-inspection",
+            "metadata_mode": profile,
             "storage_format": storage_format, "files_count": actual_files,
             "manifest_count": expected_files, "logical_bytes": logical_bytes,
             "content_hashes_verified": False, "restore_tested": False, "checks": checks}
@@ -304,21 +320,22 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--rootfs-tar", action="store_true")
     modes.add_argument("--backup-dir", action="store_true")
+    modes.add_argument("--inspect-backup-dir", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("archive")
     parser.add_argument("max_bytes", type=int)
     args = parser.parse_args()
     if args.max_bytes <= 0:
         fail("Expanded-size limit must be positive.")
-    if args.backup_dir:
-        result = validate_backup_dir(args.archive, args.max_bytes)
+    if args.backup_dir or args.inspect_backup_dir:
+        result = validate_backup_dir(args.archive, args.max_bytes, allow_special=args.inspect_backup_dir)
     elif args.rootfs_tar:
         info = validate_rootfs_tar(args.archive, args.max_bytes)
         result = {"status": "ok", "expanded_size": info["expanded_size"]}
     else:
         top, expanded_size = validate_outer(args.archive, args.max_bytes)
         result = {"backup_id": top, "expanded_size": expanded_size}
-    if args.json or args.backup_dir:
+    if args.json or args.backup_dir or args.inspect_backup_dir:
         print(json.dumps(result, sort_keys=True))
     elif not args.rootfs_tar:
         print(result["backup_id"])
@@ -328,5 +345,6 @@ if __name__ == "__main__":
     try:
         main()
     except (ValueError, OSError, tarfile.TarError, EOFError) as error:
-        print(f"Import validation: {error}", file=sys.stderr)
+        prefix = "Backup inspection" if "--inspect-backup-dir" in sys.argv[1:] else "Import validation"
+        print(f"{prefix}: {error}", file=sys.stderr)
         sys.exit(1)

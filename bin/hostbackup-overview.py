@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
-"""Read-only dashboard and saved-settings preview for HostBackup."""
+"""Dashboard, saved-settings preview and explicit notice acknowledgement."""
 import argparse
 import calendar
 from datetime import datetime, timedelta
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 
 spec = importlib.util.spec_from_file_location("hostbackup_recovery", Path(__file__).with_name("hostbackup-recovery.py"))
 recovery = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(recovery)
+FAILURE_NOTICE_FILE = "last-failure-acknowledgement.json"
+
+
+class FailureNoticeChanged(ValueError):
+    pass
 
 
 def read_json(path, fallback=None):
@@ -86,7 +94,9 @@ def tasks(state):
         if not isinstance(data, dict):
             continue
         name = file.name[:-5]
-        item = {key: data.get(key) for key in ("state", "phase", "updated_at", "exit_status")}
+        item = {key: data.get(key) for key in ("state", "phase", "updated_at", "exit_status", "pid", "process_start_ticks")}
+        if isinstance(data.get("process_missing_origin"), dict):
+            item["process_missing_origin"] = data["process_missing_origin"]
         item["task"] = name
         issues = container_issues(data.get("container_issues")) if data.get("task") == name else []
         if issues:
@@ -106,8 +116,59 @@ def tasks(state):
             if not live:
                 item["state"] = "interrupted"
                 item["phase"] = "process_missing"
+                item["process_missing_origin"] = {key: data.get(key) for key in ("updated_at", "pid", "process_start_ticks")}
         result.append(item)
     return sorted(result, key=lambda x: (x["mtime"] or 0, x["task"]), reverse=True)[:200]
+
+
+def latest_failure(history):
+    return next((item for item in history if item["state"] in ("failed", "interrupted", "stopped")), None)
+
+
+def failure_notice_token(failure):
+    if failure is None:
+        return None
+    identity = {key: failure.get(key) for key in ("task", "state", "phase", "updated_at", "exit_status", "pid", "process_start_ticks")}
+    identity["container_issues"] = failure.get("container_issues", [])
+    if identity["phase"] == "process_missing" and identity["state"] in ("interrupted", "failed"):
+        # task-status persists the same observation as failed/process_missing.
+        # Its bookkeeping timestamp must not turn an acknowledged notice new.
+        identity["state"] = "failed"
+        identity["exit_status"] = 21
+        origin = failure.get("process_missing_origin", failure)
+        for key in ("updated_at", "pid", "process_start_ticks"):
+            identity[key] = origin.get(key)
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def acknowledge_failure(state, token):
+    """Only remember the displayed notice; never edit its evidence or recovery."""
+    if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise ValueError("Ungueltige Fehlerbestaetigung.")
+    state = Path(state).absolute()
+    if not state.is_dir() or any(path.is_symlink() for path in (state, *state.parents)):
+        raise ValueError("Unsicheres Statusverzeichnis.")
+    destination = state / FAILURE_NOTICE_FILE
+    if destination.exists() or destination.is_symlink():
+        info = destination.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Unsichere Fehlerbestaetigung.")
+    if failure_notice_token(latest_failure(tasks(state))) != token:
+        raise FailureNoticeChanged("Der Fehlerhinweis hat sich geaendert. Bitte die aktuelle Meldung pruefen.")
+    fd, temporary = tempfile.mkstemp(prefix=".failure-notice-", dir=state)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"schema": 1, "failure_token": token}, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, destination)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    # A newer failure can arrive during the atomic write. This marker still
+    # matches only the requested fingerprint, never the newly arrived failure.
+    return {"ok": True, "failure_token": token}
 
 
 def overview(config, root, state):
@@ -131,11 +192,17 @@ def overview(config, root, state):
     good = [b for b in backups if (b["status"], b["validation"]) in (("complete", "ok"), ("complete_with_warnings", "warning"))]
     good.sort(key=lambda b: (b.get("finished_at") or "", b["backup_id"]), reverse=True)
     active = next((t["task"] for t in history if t["state"] in ("running", "starting", "queued")), None)
-    failed = next((t for t in history if t["state"] in ("failed", "interrupted", "stopped")), None)
+    failed = latest_failure(history)
+    failure_token = failure_notice_token(failed)
+    acknowledgement = read_json(state / FAILURE_NOTICE_FILE, {})
+    acknowledged = (bool(failure_token) and isinstance(acknowledgement, dict)
+                    and acknowledgement.get("schema") == 1
+                    and acknowledgement.get("failure_token") == failure_token)
     pending = [d.name for d in (state / "restart-journals").iterdir()
                if d.is_dir() and not d.is_symlink() and (d / "journal.json").is_file()] if (state / "restart-journals").is_dir() else []
     return {"tasks": history, "active_task": active, "last_success": good[0] if good else None,
             "last_failure": failed, "next_run": next_run(config), "target": target,
+            "last_failure_token": failure_token, "last_failure_acknowledged": acknowledged,
             "pending_service_recovery": len(pending), "saved_config": True}
 
 
@@ -181,15 +248,19 @@ def check_settings(mode, metadata, enabled, schedule_mode, clock, weekdays, mont
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("overview", "preview", "check-settings"))
+    parser.add_argument("action", choices=("overview", "preview", "check-settings", "acknowledge-failure"))
     parser.add_argument("--config")
     parser.add_argument("--root")
     parser.add_argument("--state")
     parser.add_argument("--reference", default="")
+    parser.add_argument("--failure-token")
     parser.add_argument("settings", nargs="*")
     args = parser.parse_args()
     if args.action == "check-settings":
         check_settings(*args.settings)
+        return
+    if args.action == "acknowledge-failure":
+        print(json.dumps(acknowledge_failure(Path(args.state), args.failure_token)))
         return
     config = read_json(args.config)
     if not isinstance(config, dict):
@@ -205,6 +276,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except FailureNoticeChanged as error:
+        print(str(error), file=sys.stderr)
+        raise SystemExit(19)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(18)

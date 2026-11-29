@@ -359,11 +359,15 @@ def storage(root, state):
 
 
 def file_hash(path, info):
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # A regular file can be replaced after lstat. Do not wait for a writer if
+    # that path became a FIFO, or acquire a controlling terminal from a device.
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0))
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as source:
         opened = os.fstat(source.fileno())
-        if (opened.st_dev, opened.st_ino, opened.st_size) != (info.st_dev, info.st_ino, info.st_size):
+        if (not stat.S_ISREG(opened.st_mode)
+                or (opened.st_dev, opened.st_ino, opened.st_size) != (info.st_dev, info.st_ino, info.st_size)):
             fail("File changed during integrity inspection.")
         hasher = hashlib.sha256()
         for block in iter(lambda: source.read(1024 * 1024), b""):
@@ -395,7 +399,14 @@ def integrity_entries(target, connection):
         elif stat.S_ISDIR(info.st_mode):
             value.update(type="directory")
         else:
-            value.update(type="special", device=info.st_rdev)
+            special_type = {stat.S_IFIFO: "fifo", stat.S_IFSOCK: "socket",
+                            stat.S_IFCHR: "character", stat.S_IFBLK: "block"}.get(stat.S_IFMT(info.st_mode))
+            if special_type is None:
+                fail(f"Unsupported special file type during integrity inspection: {relative}.")
+            # S_IMODE above contains permissions only. Without the concrete
+            # kind, e.g. a FIFO replaced by a socket with rdev=0 looks equal.
+            # Never open these objects or attempt to hash their contents.
+            value.update(type="special", special_type=special_type, device=info.st_rdev)
         # xattrs contain ACLs/capabilities on Linux. Absence of API support is
         # explicit so a report cannot claim those values were compared.
         if hasattr(os, "listxattr"):
@@ -618,6 +629,7 @@ def integrity(root, state, backup_id, report_only=False, record_only=False):
         atomic_json(report_path, report)
         return {**report, **restore_test_summary(state, identity, record)}
     baseline = None
+    legacy_special_entries = 0
     if baseline_path.exists() or baseline_path.is_symlink():
         info = file_info(baseline_path)
         if info.st_nlink != 1:
@@ -665,6 +677,12 @@ def integrity(root, state, backup_id, report_only=False, record_only=False):
             os.replace(temporary, baseline_path)
         else:
             connection.execute("ATTACH DATABASE ? AS baseline", (baseline_path.as_uri() + "?mode=ro",))
+            # Older indexes did not retain the concrete special-file kind.
+            # Inspect candidates as a stream without requiring SQLite JSON1.
+            # Do not upgrade/rewrite their evidence from today's filesystem.
+            for (encoded,) in connection.execute("SELECT value FROM baseline.entries WHERE value LIKE ?", ('%"special"%',)):
+                value = json.loads(encoded)
+                legacy_special_entries += value.get("type") == "special" and "special_type" not in value
             query = """
 SELECT current.path AS path,'added' AS change FROM entries current
  LEFT JOIN baseline.entries old ON old.path=current.path WHERE old.path IS NULL
@@ -686,8 +704,16 @@ UNION ALL SELECT current.path,'changed' FROM entries current
               "checked_files": checked_files,
               "changes": changes, "change_count": change_count,
               "changes_truncated": change_count > 1000, "content_verified": status == "verified",
-              "metadata_compared": ["mode", "uid", "gid", "symlink-target", "xattrs-when-readable"],
+              "metadata_compared": ["mode", "uid", "gid", "symlink-target", "special-file-type", "device-id", "xattrs-when-readable"],
               "restore_tested": False}
+    if legacy_special_entries:
+        # The missing field deliberately remains a difference in the normal
+        # comparison. Never hide it or silently recreate an existing baseline.
+        report["legacy_special_entries"] = legacy_special_entries
+        report["message"] = (
+            f"Die bestehende Vergleichsbasis enthaelt {legacy_special_entries} Spezialdateien ohne genauen Dateityp. "
+            "Ein vollstaendiger Metadatenvergleich ist damit nicht moeglich; dies allein beweist keine beschaedigten Dateiinhalte. "
+            "Weitere aufgefuehrte Abweichungen separat pruefen. Die Vergleichsbasis bleibt unveraendert und wird nicht automatisch neu erstellt.")
     atomic_json(report_path, report)
     return {**report, **restore_test_summary(state, identity, record)}
 
