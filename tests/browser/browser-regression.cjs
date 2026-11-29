@@ -885,14 +885,16 @@ async function checkReportDeletion(browser,base){
         // already in flight, even if the new target happens to use the same ID.
         await open(false);await del.waitFor({state:'visible'});let releaseRead,startedRead;
         const seen=new Promise(r=>startedRead=r);delayedNavigationRead={action:'verification-report',started:startedRead,gate:new Promise(r=>releaseRead=r)};
-        const pending=open(false);
+        const pending=open(false).then(()=>null,error=>error),oldFailSave=failSave;
         try {
-          await seen;await page.route(/action=save-config/,r=>r.fulfill({json:{ok:true,message:'Testziel gespeichert.'}}),{times:1});
+          await seen;failSave=false;
           await page.locator('#backup-root-input').fill('/fixture/another-backup-target');
-          const save=page.waitForResponse(r=>actionOfResponse(r)==='save-config');await page.locator('#settings-change-popup button[type="submit"]').click();await save;
-          assert.equal(await del.count(),0);releaseRead();await pending;
+          try {
+            await Promise.all([page.waitForResponse(r=>actionOfResponse(r)==='save-config',{timeout:5000}),page.locator('#settings-change-popup button[type="submit"]').click({timeout:5000})]);
+          } catch(error){throw new Error(view+' save after pending report: '+error.message+'; '+JSON.stringify(await page.evaluate(()=>({notice:document.querySelector('#action-feedback').textContent,invalid:[...document.querySelector('#settings-save-form').elements].filter(e=>e.validity&&!e.validity.valid).map(e=>[e.name,e.validationMessage]),dirty:document.querySelector('#settings-change-popup').getAttribute('aria-hidden')}))));}
+          assert.equal(await del.count(),0);releaseRead();assert.equal(await pending,null);
           assert.equal(await del.count(),0);assert.equal(await page.locator('#verification-download').count(),0);
-        } finally {releaseRead();delayedNavigationRead=null;await pending;}
+        } finally {releaseRead();delayedNavigationRead=null;failSave=oldFailSave;}
         receipts.push(view+': explicit report-only delete from row and live status: keyboard cancel, validated revision and fresh CSRF, no duplicate, stale/missing/unsafe responses, close-before-send and delayed-receipt races; personal restore evidence and newer reports remain visible');
         receipts.push(view+': switching the selected live task or saving another target drops obsolete report controls and suppresses delayed reads/writes even for identical backup IDs');
       } finally {tokenDelay=0;verificationReply=null;await page.close();}
