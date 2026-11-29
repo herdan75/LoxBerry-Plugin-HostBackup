@@ -295,7 +295,7 @@ prepare_target_registration() {
   esac
 
   if [ -n "$configured" ] && [ "$REGISTERED_MOUNTPOINT" = "/" ] && [ "${HOSTBACKUP_ALLOW_ROOTFS_TARGET:-0}" != "1" ]; then
-    echo "Ein benutzerdefiniertes Backup-Ziel auf dem Root-Dateisystem ist gesperrt. Bitte separates Mount verwenden." >&2
+    echo "Ein benutzerdefiniertes Backup-Ziel auf dem Root-Dateisystem ist gesperrt. Bitte ein separat eingebundenes Laufwerk oder eine Netzfreigabe verwenden." >&2
     return 1
   fi
 
@@ -788,7 +788,7 @@ EOF
     message="$verify_message"
   elif [ "$mode" = "network-compatible" ]; then
     status="info"
-    message="Hinweis: Network Compatible ist aktiv. ACLs und Hardlinks werden uebertragen, xattrs und File Capabilities jedoch bewusst nicht."
+    message="Hinweis: Dateisicherung mit reduzierten Metadaten (Network Compatible) ist aktiv. ACLs und Hardlinks werden uebertragen, xattrs und File Capabilities jedoch bewusst nicht."
   elif [ "$backup_mode" = "snapshot" ] && [ "$linux_fs" != "true" ] && [ "$mode" != "fake-super" ]; then
     status="warning"
     message="Snapshot-Modus benoetigt verlaessliche Hardlinks. Das erkannte Zielprotokoll muss mit der Metadatenprobe bestaetigt werden."
@@ -3291,7 +3291,7 @@ preflight_backup() {
     warnings_json="$(printf '%s' "$warnings_json" | perl -MJSON::PP -e 'local $/; my $d=decode_json(<STDIN>); push @$d, $ARGV[0]; print encode_json($d);' "$watchdog_message")"
   fi
   if [ "$mode" = "network-compatible" ]; then
-    notices+=("Hinweis: Network Compatible laesst xattrs und File Capabilities bewusst aus. Dies ist der konfigurierte Normalbetrieb fuer CIFS-/NFS-Ziele und behindert den Backup-Start nicht.")
+    notices+=("Hinweis: Dateisicherung mit reduzierten Metadaten (Network Compatible) laesst xattrs und File Capabilities bewusst aus. Diese ausgelassenen Attribute blockieren den Backup-Start nicht. Eigentuemer, Dateirechte, ACLs und Links muessen auf dem Ziel trotzdem erhalten bleiben.")
   fi
   notices_json="$(perl -MJSON::PP -e 'print encode_json(\@ARGV)' "${notices[@]}")"
   checks_json="$(cat <<EOF
@@ -3300,7 +3300,7 @@ preflight_backup() {
   {"name":"Backup-Ziel beschreibbar","ok":$target_writable},
   {"name":"Backup-Modus","ok":true,"value":"$backup_mode"},
   {"name":"Metadaten-Modus","ok":$probe_ok,"value":"$mode","details":$(json_escape "${METADATA_PROBE_MESSAGE:-}")},
-  {"name":"Portable Repository und Wiederherstellungsschluessel","ok":$repository_ok,"details":$(json_escape "$repository_message")},
+  {"name":"Portables Repository und Wiederherstellungsschluessel","ok":$repository_ok,"details":$(json_escape "$repository_message")},
   {"name":"Datenquellen-Auswahl","ok":$source_ok,"details":$(json_escape "$source_message")},
   {"name":"Dateisystem","ok":true,"value":"$fs_type"},
   {"name":"Freier Speicher MB","ok":$([ "$available_mb" -ge 1024 ] && echo true || echo false),"value":"$available_mb"},
@@ -5246,11 +5246,20 @@ integrity_worker() {
   log_file="$TASK_LOG_DIR/$task"
   task_state_write "$task" running verifying "$log_file" "$$" ""
   install_task_failure_trap "$task" "$log_file"
+  printf 'HOSTBACKUP_PROGRESS {"schema_version":1,"kind":"integrity","phase":"structure","updated_at":%s,"entries_checked":0,"files_checked":0,"bytes_read":0,"bytes_total":null}\n' "$(date +%s)" >&2
   inspect_backup_contents "$target"
-  report="$(maintenance_helper integrity "$root" "$backup_id" --verify)"
+  report="$(maintenance_helper integrity "$root" "$backup_id" --verify --progress)"
   printf '%s\n' "$report"
   status="$(printf '%s' "$report" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')"
-  case "$status" in verified|ok|baseline_created) ;; *) return 19 ;; esac
+  case "$status" in
+    verified|ok|baseline_created) ;;
+    changed)
+      task_state_write "$task" failed changed "$log_file" "$$" 19
+      trap - EXIT
+      return 19
+      ;;
+    *) return 19 ;;
+  esac
   task_state_write "$task" finished "$status" "$log_file" "$$" 0
   trap - EXIT
 }

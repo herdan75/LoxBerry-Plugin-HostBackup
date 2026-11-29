@@ -205,7 +205,8 @@ failures = [check for check in network["checks"] if check["status"] == "error"]
 assert failures, network
 assert all(check.get("details") for check in failures), failures
 assert any(check["id"] in {"copy", "restore", "uid", "gid", "permissions", "symlink", "hardlink", "acl-values", "acl-read-restored"} for check in failures), failures
-assert any("Portable Archive" in advice for advice in network["advice"]), network
+assert any("Portable Sicherung" in advice and "eingerichtetes Repository" in advice
+           and "offline" in advice for advice in network["advice"]), network
 assert archive["status"] == "ok", archive
 for key in ("uid", "gid", "permissions", "file-content", "symlink", "hardlink", "sparse-allocation", "acl-values", "xattr-values", "capability-values"):
     assert any(check["id"] == key and check["status"] == "ok" for check in archive["checks"]), (key, archive)

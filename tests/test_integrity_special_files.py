@@ -227,7 +227,7 @@ valid_task_name() { [ "$1" = verify-worker.log ]; }
 acquire_operation_lock() { [ "$1" = shared ]; }
 acquire_backup_lock() { [ "$1:$2" = worker:exclusive ]; }
 safe_backup_target() { printf '%s/worker\n' "$TEST_ROOT"; }
-task_state_write() { :; }
+task_state_write() { printf 'TASKSTATE %s %s\n' "$2" "$3" >&2; }
 install_task_failure_trap() { :; }
 LBP_BINDIR="$TEST_BINDIR"
 ROOT_STATE_DIR="$TEST_STATE"
@@ -252,6 +252,12 @@ CONFIG_FILE="$TEST_CONFIG"
         first = self.worker()
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         self.assertEqual(json.loads(first.stdout.splitlines()[-1])["status"], "baseline_created")
+        self.assertIn("TASKSTATE finished baseline_created", first.stderr)
+        progress = [json.loads(line.removeprefix("HOSTBACKUP_PROGRESS "))
+                    for line in first.stderr.splitlines() if line.startswith("HOSTBACKUP_PROGRESS ")]
+        self.assertIn("structure", [item["phase"] for item in progress])
+        self.assertIn("reading", [item["phase"] for item in progress])
+        self.assertTrue(all(item["files_checked"] <= item["entries_checked"] for item in progress))
         second = self.worker()
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         report = json.loads(second.stdout.splitlines()[-1])
@@ -269,6 +275,7 @@ CONFIG_FILE="$TEST_CONFIG"
             archive.write(b"changed")
         changed = self.worker()
         self.assertEqual(changed.returncode, 19, changed.stdout + changed.stderr)
+        self.assertIn("TASKSTATE failed changed", changed.stderr)
         report = json.loads(changed.stdout.splitlines()[-1])
         self.assertEqual(report["status"], "changed")
         self.assertFalse(report["content_verified"])

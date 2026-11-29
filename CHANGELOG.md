@@ -15,6 +15,20 @@ validiert werden.
 
 ## [Unreleased]
 
+- UTF-8-Ausgabe der Webmeldungen korrigieren: Umlaute werden an der
+  JSON-Schnittstelle genau einmal codiert. Bestätigungen, Fehlermeldungen und
+  eingebettete Backend-Texte bleiben lesbar; HTML und Binärdownloads behalten
+  ihre bisherigen Ausgabepfade. Tatsächliche CGI-Serialisierung zusätzlich testen.
+- Hinweis- und Hilfetexte sprachlich vereinheitlichen (Schweizer Schreibweise),
+  irreführende Aussagen zum Dienstneustart und zur portablen Sicherung korrigieren.
+  Aktionsbestätigungen wie `task_started` durch verständliche Texte ersetzen.
+- Inhaltsprüfung direkt im Live-Status mit gedrosselten echten Lesezählern und
+  eindeutiger Ergebnisanzeige ergänzen. Prozentwerte nur für die bekannte Grösse
+  eines portablen Vollarchivs; bei unbekanntem Umfang keine Schätzung vortäuschen.
+  Ausbleibende Messwerte kennzeichnen und den Aktivitätsbalken dann ausblenden.
+  Erste Prüfbasis, bestandener Vergleich, Abweichungen und Abbruch bleiben getrennt.
+  Fortschrittsmeldungen verändern weder Prüfsummen noch Vergleichsbasis oder
+  Erfolgsentscheidung. Bestehende Vorgänge ohne Messwerte bleiben darstellbar.
 - Inhalts- und Strukturprüfung vorhandener Sicherungen von der strengen
   Importprüfung trennen: zulässige Linux-Spezialdateien werden bei lesenden
   Prüfungen nicht mehr pauschal abgewiesen. FIFOs, Sockets und Gerätedateien

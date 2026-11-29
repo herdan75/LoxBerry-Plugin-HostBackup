@@ -8,7 +8,7 @@ use File::Path qw(make_path);
 use File::Spec ();
 use FindBin qw($RealBin);
 use JSON::PP;
-use Encode qw(encode);
+use Encode qw(encode decode);
 use Digest::SHA qw(hmac_sha256_hex);
 use Fcntl qw(:DEFAULT :flock);
 use POSIX qw(strftime);
@@ -34,24 +34,24 @@ if (($ENV{REQUEST_METHOD} || 'GET') eq 'POST') {
   my $config_upload = ($ENV{QUERY_STRING} || '') =~ /(?:^|&)action=import-config(?:&|$)/;
   my $limit = $multipart && !$config_upload ? $MAX_BACKUP_UPLOAD + 1048576 : $MAX_CONFIG_UPLOAD + 1048576;
   $CGI::POST_MAX = $limit;
-  reject_request('400 Bad Request', 'Ungueltige Upload-Laenge.') unless $length =~ /^\d+$/;
-  reject_request('413 Payload Too Large', 'Die Anfrage ist groesser als das erlaubte Limit.') if $length > $limit;
+  reject_request('400 Bad Request', 'Ungültige Upload-Länge.') unless $length =~ /^\d+$/;
+  reject_request('413 Payload Too Large', 'Die Anfrage ist grösser als das erlaubte Limit.') if $length > $limit;
   reject_request('403 Forbidden', 'Die Anfrage stammt nicht von dieser LoxBerry-Seite.') unless same_origin_request();
   if (length($ENV{HTTP_X_CSRF_TOKEN} || '')) {
     my $provided = $ENV{HTTP_X_CSRF_TOKEN};
     my $bucket = int(time() / 3600);
-    reject_request('403 Forbidden', 'Sitzungsbestaetigung abgelaufen. Bitte erneut versuchen.')
+    reject_request('403 Forbidden', 'Sitzungsbestätigung abgelaufen. Bitte erneut versuchen.')
       unless constant_time_equal($provided, csrf_for_bucket($bucket)) || constant_time_equal($provided, csrf_for_bucket($bucket - 1));
   }
   if ($multipart) {
     my $free = available_bytes(File::Spec->tmpdir());
-    reject_request('507 Insufficient Storage', 'Fuer den Upload ist im temporaeren Verzeichnis nicht genug Speicher frei.')
+    reject_request('507 Insufficient Storage', 'Für den Upload ist im temporären Verzeichnis nicht genug Speicher frei.')
       unless $free && $length + 536870912 < $free;
   }
 }
 $q = CGI->new;
 if ($q->can('cgi_error') && $q->cgi_error) {
-  reject_request('400 Bad Request', 'Die Anfrage konnte nicht vollstaendig eingelesen werden.');
+  reject_request('400 Bad Request', 'Die Anfrage konnte nicht vollständig eingelesen werden.');
 }
 
 my $action = $q->param('action') || '';
@@ -87,17 +87,35 @@ sub url_escape {
   return $bytes;
 }
 
+# This CGI keeps legacy HTML and downloads byte-oriented. Decode UTF-8 text
+# only at the JSON boundary: literals/backend output are bytes, decoded JSON
+# is already Unicode. Never add a global output encoding (binary downloads).
+sub json_text_value {
+  my ($value) = @_;
+  if (!ref($value)) {
+    return $_[0] unless defined($value) && !utf8::is_utf8($value) && $value =~ /[\x80-\xff]/;
+    return decode('UTF-8', $value);
+  }
+  return [map { json_text_value($_) } @$value] if ref($value) eq 'ARRAY';
+  return {map { json_text_value($_) => json_text_value($value->{$_}) } keys %$value} if ref($value) eq 'HASH';
+  return $value; # Preserve JSON booleans and other already typed objects.
+}
+
+sub json_bytes {
+  return encode_json(json_text_value($_[0]));
+}
+
 sub reject_request {
   my ($status, $message) = @_;
   print header(-type => ($ajax_request ? 'application/json' : 'text/plain'), -charset => 'utf-8', -status => $status, -Cache_Control => 'no-store');
-  print $ajax_request ? encode_json({ ok => JSON::PP::false, error => $message }) : "$message\n";
+  print $ajax_request ? json_bytes({ ok => JSON::PP::false, error => $message }) : "$message\n";
   exit;
 }
 
 sub json_response {
   my ($value, $status) = @_;
   print header(-type => 'application/json', -charset => 'utf-8', -status => ($status || '200 OK'), -Cache_Control => 'no-store');
-  print encode_json($value);
+  print json_bytes($value);
   exit;
 }
 
@@ -118,8 +136,8 @@ sub repository_public_status {
 sub portable_settings_error {
   my ($metadata, $kind, $export, $target) = @_;
   return '' unless $metadata eq 'portable-archive' && $kind eq 'snapshot';
-  return 'Fuer portable Sicherungsstaende den automatischen tar.gz-Export ausdruecklich deaktivieren. Repository-Staende sind keine einzelnen Exportarchive.' if $export eq 'true';
-  my $not_ready = 'Portable Sicherungsstaende benoetigen ein verfuegbares Repository am gespeicherten Ziel und die bestaetigte Aufbewahrung der Wiederherstellungsdatei. Ziel und Root-Freigabe zuerst mit Vollbackup speichern, unter Sicherungsverfahren die Einrichtung fuer platzsparende Sicherungsstaende abschliessen und danach diese Sicherungsart erneut waehlen.';
+  return 'Für portable Sicherungsstände den automatischen tar.gz-Export ausdrücklich deaktivieren. Repository-Stände sind keine einzelnen Exportarchive.' if $export eq 'true';
+  my $not_ready = 'Portable Sicherungsstände benötigen ein verfügbares Repository am gespeicherten Ziel und die bestätigte Aufbewahrung der Wiederherstellungsdatei. Ziel und Root-Freigabe zuerst mit Vollbackup speichern, unter Sicherungsverfahren die Einrichtung für platzsparende Sicherungsstände abschliessen und danach diese Sicherungsart erneut wählen.';
   my ($config_status, $config_out) = run_shell(backend_cmd('config'));
   my $saved = eval { decode_json($config_out) };
   return $not_ready unless $config_status == 0 && ref($saved) eq 'HASH' && defined($saved->{backup_root}) && !ref($saved->{backup_root}) && $saved->{backup_root} eq $target;
@@ -288,7 +306,7 @@ sub redirect_with {
   }
   my $uri = page_url_without_query();
   $uri .= '?' . join('&', @parts) if @parts;
-  json_response({ ok => JSON::PP::true, redirect => $uri, message => ($params{msg} || '') }) if $ajax_request;
+  json_response({ ok => JSON::PP::true, redirect => $uri, message => (notice_text($params{msg} || '') || 'Aktion abgeschlossen.') }) if $ajax_request;
   print redirect(-uri => $uri);
   exit;
 }
@@ -374,7 +392,7 @@ sub relay_backend_download {
   }
   if (!$ready || !grep(/^Content-Type:/i, @headers)) {
     close $stream;
-    reject_request('409 Conflict', 'Der Download ist nicht verfuegbar oder konnte nicht sicher gelesen werden. Bitte Task-Status pruefen.');
+    reject_request('409 Conflict', 'Der Download ist nicht verfügbar oder konnte nicht sicher gelesen werden. Bitte den Vorgang im Live-Status prüfen.');
   }
   binmode STDOUT;
   print @headers, "\r\n";
@@ -462,7 +480,7 @@ sub action_info {
   my %help = (
     'inspect-backup' => ['Backup-Struktur prüfen', 'Prüft den Aufbau des gespeicherten Backups, Manifest, Sicherungsverfahren und Datenformat sowie die Plausibilität der enthaltenen Dateien. Auch diese Prüfung kann bei grossen Backups dauern. Sie verändert keine Backup-Dateien, vergleicht aber keine Prüfsummen aller Dateiinhalte und führt keinen Restore aus.'],
     'repository-restore' => ['Portable Sicherungsstände wiederherstellen', 'Dieses Backup verwendet gemeinsam gespeicherte Datenblöcke in einem Repository. Der einzelne Backup-Ordner ist keine eigenständige Sicherung: nicht verschieben oder als gewöhnliches Archiv exportieren. Für den vollständigen Restore zunächst in einer Offline-/Rescue-Umgebung mit dem CLI-Befehl repository-stage bereitstellen. Erforderlich sind der passende Schlüssel und ein leerer geeigneter Linux-Zwischenspeicher mit Platz für den vollständigen Stand sowie Reserve. Danach den geprüften Recovery-Plan mit Volume-Zuordnungen verwenden. Kein direkter Online-Restore und keine automatische Migration zwischen x86 und ARM. Details stehen in der verlinkten Portable-Repository-Anleitung.'],
-    'verify-backup' => ['Dateiinhalte prüfen', 'Liest die gesicherten Dateien im Hintergrund und berechnet SHA-256-Prüfsummen. Ohne vorhandene Vergleichsbasis wird diese zuerst angelegt: Das ist noch kein Nachweis unveränderter Inhalte. Spätere Prüfungen vergleichen Inhalte und erfasste Metadaten mit dieser Basis. Bei einem portablen Vollbackup wird der Archivcontainer geprüft; portable Repository-Stände werden mit der Repository-Engine auf Lesbarkeit und Integrität geprüft. Das kann lange dauern; Status und Protokoll im Live-Status. Ein erfolgreicher Vergleich ersetzt keinen Restore-Test.'],
+    'verify-backup' => ['Dateiinhalte prüfen', 'Liest die gesicherten Dateiinhalte vollständig und berechnet SHA-256-Prüfsummen. Ohne vorhandene Vergleichsbasis wird diese zuerst angelegt: Das ist noch kein Nachweis unveränderter Inhalte. Spätere Prüfungen vergleichen Inhalte und erfasste Metadaten mit dieser Basis. Bei einem portablen Vollbackup wird die Archivdatei geprüft; bei portablen Repository-Ständen umfasst die Inhaltsprüfung das gemeinsame Repository. Je nach Datenmenge, Dateianzahl und Datenträger kann das lange dauern. Der Live-Status zeigt die aktuelle Prüfphase und verfügbare Messwerte. Nur bei bekannter Gesamtgrösse der Archivdatei wird ein Prozentwert für das Lesen angezeigt; das ist noch kein erfolgreiches Prüfergebnis. Ohne bekannte Gesamtgrösse oder laufende Messwerte wird kein Prozentwert geschätzt. Das Ergebnis erscheint nach Abschluss im Live-Status und im Prüfbericht. Ein erfolgreicher Vergleich ersetzt keinen Restore-Test.'],
     'verification-report' => ['Prüfbericht', 'Zeigt das zuletzt gespeicherte Ergebnis der Dateiinhaltsprüfung und vorhandene persönliche Restore-Testeinträge. Startet keine neue Prüfung. Achte auf Prüfdatum und Status: Eine erstmals erstellte Vergleichsbasis ist noch kein erfolgreicher Inhaltsvergleich; ein persönlich dokumentierter Restore-Test wurde nicht vom Plugin überprüft. Der Bericht kann als JSON heruntergeladen werden.'],
     'recovery-sheet' => ['Wiederherstellungsblatt', 'Lädt ein Textblatt mit Angaben zu diesem Backup und Hinweisen für eine spätere Wiederherstellung herunter. Bewahre es getrennt vom LoxBerry zusammen mit dem Backup auf. Es enthält nicht die gesicherten Dateien, startet keinen Restore und richtet weder Partitionen noch Bootloader ein. Ein erfolgreicher Systemstart ist damit nicht bewiesen.'],
     'protect-backup' => ['Löschschutz', 'Schützt dieses Backup vor der manuellen Backup-Löschung und der automatischen Aufbewahrungsbereinigung im Plugin. Schutz aufheben entfernt nur diese Markierung; es löscht das Backup nicht. Die jüngste brauchbare Sicherung bleibt zusätzlich geschützt. Der Schutz verhindert keine Änderungen oder Löschungen ausserhalb des Plugins und schützt nicht vor einem defekten Datenträger.'],
@@ -493,13 +511,15 @@ sub action_info {
   return info_button($text, $id, "Hilfe: $title");
 }
 
-my $notice = $q->param('msg') || '';
+sub notice_text {
+my ($notice) = @_;
+my $message = '';
 if ($notice eq 'saved') {
   $message = 'Einstellungen gespeichert.';
 } elsif ($notice eq 'backup_started') {
   $message = 'Backup gestartet. Der Live-Status wird unten automatisch aktualisiert.';
 } elsif ($notice eq 'backup_stop_requested') {
-  $message = 'Backup-Stopp wurde angefordert. Zuvor gestoppte Docker-Container werden wieder gestartet, falls möglich.';
+  $message = 'Backup-Stopp angefordert. HostBackup versucht, die zuvor gestoppten Dienste und Docker-Container wieder zu starten. Bitte den Abschluss im Live-Status kontrollieren.';
 } elsif ($notice eq 'backup_deleted') {
   $message = 'Backup gelöscht.';
 } elsif ($notice eq 'export_deleted') {
@@ -527,8 +547,18 @@ if ($notice eq 'saved') {
 } elsif ($notice eq 'repository_key_confirmed') {
   $message = 'Sichere Aufbewahrung der Wiederherstellungsdatei bestätigt. Vor einem Backup Einstellungen speichern und die Zielprüfung ausführen.';
 } elsif ($notice eq 'failure_acknowledged') {
-  $message = 'Hinweis zurückgesetzt. Es wurde nichts repariert oder gelöscht; Protokolle, Prüfergebnisse und offene Dienst-Wiederanläufe bleiben erhalten.';
+  $message = 'Hinweis zurückgesetzt. Die Fehlerursache wird dadurch nicht behoben. Protokolle, Prüfergebnisse und ausstehende Neustarts von Diensten bleiben erhalten.';
+} elsif ($notice eq 'verification_started') {
+  $message = 'Integritätsprüfung gestartet. Die gesicherten Daten werden im Hintergrund gelesen. Fortschritt und Ergebnis findest du im Live-Status.';
+} elsif ($notice eq 'file_restore_started') {
+  $message = 'Wiederherstellung der ausgewählten Dateien gestartet. Bitte den Abschluss im Live-Status kontrollieren.';
+} elsif ($notice eq 'task_started') {
+  $message = 'Vorgang im Hintergrund gestartet. Fortschritt und Ergebnis findest du im Live-Status.';
 }
+return $message;
+}
+my $notice = $q->param('msg') || '';
+$message = notice_text($notice);
 
 my $requested_active_task = $q->param('active_task') || '';
 if ($requested_active_task =~ /\A(?:backup|restore|export|import|verify)-[A-Za-z0-9._-]+\.log\z/) {
@@ -546,7 +576,7 @@ if ($action eq 'task-status') {
   if ($status == 0) {
     print $out;
   } else {
-    my $safe_error = encode_json({ task => $task, state => 'error', error => $out });
+    my $safe_error = json_bytes({ task => $task, state => 'error', error => $out });
     print $safe_error;
   }
   exit;
@@ -571,7 +601,7 @@ if ($action eq 'download-config') {
 
 if ($action eq 'download-export' || $action eq 'download-log' || $action eq 'recovery-sheet' || $action eq 'diagnostics') {
   my $identifier = $action eq 'download-log' || $action eq 'diagnostics' ? $task : $backup_id;
-  reject_request('400 Bad Request', 'Ungueltiger Download-Bezeichner.')
+  reject_request('400 Bad Request', 'Ungültiger Download-Bezeichner.')
     if length($identifier) && $identifier !~ /^[A-Za-z0-9._-]+$/;
   relay_backend_download($action, (length($identifier) ? ($identifier) : ()));
 }
@@ -608,7 +638,7 @@ if ($action =~ /\Arepository-(?:status|init|key-export|confirm-key)\z/) {
 }
 
 if ($action eq 'restore-plan') {
-  reject_request('400 Bad Request', 'Ungueltige Backup-ID.') unless $backup_id =~ /^[A-Za-z0-9._-]+$/;
+  reject_request('400 Bad Request', 'Ungültige Backup-ID.') unless $backup_id =~ /^[A-Za-z0-9._-]+$/;
   my ($status, $out) = run_shell(backend_cmd('restore-plan', $backup_id, $q->param('destination') || '/', $q->param('volume_map') || '[]'));
   reject_request($status == 5 ? '409 Conflict' : '400 Bad Request', $out || 'Restore-Vorschau fehlgeschlagen.') if $status != 0;
   json_response({ ok => JSON::PP::true, text => $out });
@@ -618,20 +648,20 @@ if ($action eq 'acknowledge-failure') {
   reject_request('405 Method Not Allowed', 'Hinweise nur durch eine ausdrückliche POST-Bestätigung zurücksetzen.') unless $q->request_method eq 'POST';
   reject_request('403 Forbidden', 'Sitzungsbestätigung abgelaufen. Bitte erneut versuchen.') unless valid_csrf_request();
   my $token = $q->param('failure_token') || '';
-  reject_request('400 Bad Request', 'Ungueltige Fehlerbestätigung.') unless $token =~ /\A[a-f0-9]{64}\z/;
+  reject_request('400 Bad Request', 'Ungültige Fehlerbestätigung.') unless $token =~ /\A[a-f0-9]{64}\z/;
   my ($status, $out) = run_shell(backend_cmd('acknowledge-failure', $token));
   reject_request('409 Conflict', 'Der Fehlerhinweis hat sich geändert. Bitte die aktuelle Meldung prüfen.') if $status == 19;
   my $result = eval { decode_json($out) };
   reject_request('500 Internal Server Error', 'Der Hinweis konnte nicht zurückgesetzt werden. Protokolle und Wiederanläufe bleiben unverändert.')
     unless $status == 0 && ref($result) eq 'HASH' && $result->{ok} && ($result->{failure_token} || '') eq $token;
-  json_response({ ok => JSON::PP::true, failure_token => $token, message => 'Hinweis zurückgesetzt. Es wurde nichts repariert oder gelöscht; Protokolle, Prüfergebnisse und offene Dienst-Wiederanläufe bleiben erhalten.' }) if $ajax_request;
+  json_response({ ok => JSON::PP::true, failure_token => $token, message => 'Hinweis zurückgesetzt. Die Fehlerursache wird dadurch nicht behoben. Protokolle, Prüfergebnisse und ausstehende Neustarts von Diensten bleiben erhalten.' }) if $ajax_request;
   redirect_with(msg => 'failure_acknowledged');
 }
 
 if ($action =~ /^(?:task-overview|source-info|backup-preview|storage-info|verification-report|inspect-backup|runtime-cleanup-preview)$/) {
   my @args = ($action);
   if ($action eq 'verification-report' || $action eq 'inspect-backup') {
-    reject_request('400 Bad Request', 'Ungueltige Backup-ID.') unless $backup_id =~ /^[A-Za-z0-9._-]+$/;
+    reject_request('400 Bad Request', 'Ungültige Backup-ID.') unless $backup_id =~ /^[A-Za-z0-9._-]+$/;
     push @args, $backup_id;
   }
   my ($status, $out) = run_shell(backend_cmd(@args));
@@ -645,8 +675,8 @@ if ($action =~ /^(?:task-overview|source-info|backup-preview|storage-info|verifi
 
 if ($q->request_method eq 'POST') {
   if (!valid_csrf_request()) {
-    reject_request('403 Forbidden', 'Sitzungsbestaetigung abgelaufen. Die Eingaben bleiben erhalten; bitte erneut versuchen.') if $ajax_request;
-    $error = 'Die Sitzungsbestaetigung ist abgelaufen. Die Eingaben bleiben erhalten; bitte erneut speichern.';
+    reject_request('403 Forbidden', 'Sitzungsbestätigung abgelaufen. Die Eingaben bleiben erhalten; bitte erneut versuchen.') if $ajax_request;
+    $error = 'Die Sitzungsbestätigung ist abgelaufen. Die Eingaben bleiben erhalten; bitte erneut speichern.';
   }
 
   if ($error) {
@@ -671,7 +701,7 @@ if ($q->request_method eq 'POST') {
     } elsif ($action ne 'maintenance-preview' && $action ne 'recover-services') {
       my $id = $q->param('backup_id') || '';
       if ($id !~ /^[A-Za-z0-9._-]+$/) {
-        $error = 'Ungueltige Backup-ID.';
+        $error = 'Ungültige Backup-ID.';
       } else {
         push @args, $id;
         push @args, ($q->param('protected') ? 'true' : 'false') if $action eq 'protect-backup';
@@ -703,10 +733,18 @@ if ($q->request_method eq 'POST') {
         $error = escapeHTML($out);
       } elsif ($action eq 'verify-backup' || $action eq 'restore-files') {
         my ($new_task) = $out =~ /^([A-Za-z0-9._-]+\.log)\s*$/m;
-        redirect_with(msg => 'task_started', active_task => ($new_task || ''));
+        redirect_with(msg => ($action eq 'verify-backup' ? 'verification_started' : 'file_restore_started'), active_task => ($new_task || ''));
       } elsif ($ajax_request) {
         my $data = eval { decode_json($out) };
-        json_response({ ok => JSON::PP::true, data => $data, message => ($action eq 'recover-services' ? $out : 'Aktion abgeschlossen.') });
+        my %messages = (
+          'maintenance-config' => 'Einstellungen für Aufbewahrung und Integritätsprüfung gespeichert.',
+          'maintenance-preview' => 'Löschvorschau erstellt. Es wurde noch nichts gelöscht.',
+          'maintenance-run' => 'Aufbewahrungsbereinigung abgeschlossen. Die ausgeführten Schritte stehen im Ergebnis.',
+          'runtime-cleanup-run' => 'Bereinigung der ausgewählten Laufzeitdateien abgeschlossen.',
+          'protect-backup' => ($q->param('protected') ? 'Löschschutz für dieses Backup aktiviert.' : 'Löschschutz aufgehoben. Das Backup wurde nicht gelöscht.'),
+          'record-restore-test' => 'Dein persönlicher Testeintrag wurde gespeichert. Das Plugin hat dabei keinen Restore durchgeführt.',
+        );
+        json_response({ ok => JSON::PP::true, data => $data, message => ($action eq 'recover-services' ? "Wiederanlaufprüfung beendet. Bitte die folgenden Meldungen zum Zustand der Dienste beachten:\n$out" : ($messages{$action} || 'Aktion abgeschlossen.')) });
       } else {
         $message = 'Aktion abgeschlossen.';
         if ($action eq 'maintenance-preview') {
@@ -828,15 +866,15 @@ if ($q->request_method eq 'POST') {
     my $schedule_mode = $q->param('schedule_mode') || 'daily';
     my $schedule_time = $q->param('schedule_time') || '02:00';
     my @schedule_weekdays = $q->param('schedule_weekdays');
-    $error = 'Bitte mindestens einen Wochentag auswaehlen.' if $schedule_enabled eq 'true' && $schedule_mode eq 'weekly' && !@schedule_weekdays;
+    $error = 'Bitte mindestens einen Wochentag auswählen.' if $schedule_enabled eq 'true' && $schedule_mode eq 'weekly' && !@schedule_weekdays;
     @schedule_weekdays = ('0') unless @schedule_weekdays;
     my $schedule_weekdays = join(',', @schedule_weekdays);
     my @schedule_monthdays = $q->param('schedule_monthdays');
-    $error = 'Bitte mindestens einen Monatstag auswaehlen.' if $schedule_enabled eq 'true' && $schedule_mode eq 'monthly' && !@schedule_monthdays;
+    $error = 'Bitte mindestens einen Monatstag auswählen.' if $schedule_enabled eq 'true' && $schedule_mode eq 'monthly' && !@schedule_monthdays;
     @schedule_monthdays = ('1') unless @schedule_monthdays;
     my $schedule_monthdays = join(',', @schedule_monthdays);
     my @schedule_months = $q->param('schedule_months');
-    $error = 'Bitte mindestens einen Monat auswaehlen.' if $schedule_enabled eq 'true' && $schedule_mode eq 'monthly' && !@schedule_months;
+    $error = 'Bitte mindestens einen Monat auswählen.' if $schedule_enabled eq 'true' && $schedule_mode eq 'monthly' && !@schedule_months;
     @schedule_months = ('*') unless @schedule_months;
     my $schedule_months = join(',', @schedule_months);
 
@@ -922,7 +960,7 @@ if ($q->request_method eq 'POST') {
     $check = undef unless ref($check) eq 'HASH';
     $preflight_result = $check;
     if ($check_status != 0 || !$check || (($check->{status} || '') eq 'error')) {
-      $error = $check ? 'Backup nicht gestartet: Die Vorpruefung ist fehlgeschlagen. Bitte die Pruefdetails beachten.' : escapeHTML($check_out || 'Backup-Preflight fehlgeschlagen.');
+      $error = $check ? 'Backup nicht gestartet: Die Vorprüfung ist fehlgeschlagen. Bitte die Prüfdetails beachten.' : escapeHTML($check_out || 'Backup-Vorprüfung fehlgeschlagen.');
     } elsif (($check->{status} || '') eq 'warning' && $accept_warnings ne 'accept-warnings') {
       my $warnings = ref($check->{warnings}) eq 'ARRAY' ? join("\n", @{$check->{warnings}}) : 'Preflight meldet Warnungen.';
       $preflight_warning = escapeHTML($warnings);
@@ -1040,7 +1078,7 @@ if ($q->request_method eq 'POST') {
       my $available = available_bytes($import_dir);
       my $reserve = 512 * 1024 * 1024;
       if ($declared_length =~ /^\d+$/ && $declared_length > $MAX_BACKUP_UPLOAD) {
-        $error = 'Backup-Upload ist größer als das erlaubte Limit.';
+        $error = 'Die Backup-Datei ist grösser als das erlaubte Upload-Limit.';
       } elsif ($available && $available <= $reserve) {
         $error = 'Für den Backup-Upload ist nicht genügend freier Speicher verfügbar.';
       } else {
@@ -1055,7 +1093,7 @@ if ($q->request_method eq 'POST') {
           last if $count == 0;
           $total += $count;
           if ($total > $MAX_BACKUP_UPLOAD || ($available && $total + $reserve > $available)) {
-            $error = 'Backup-Upload überschreitet das Größen- oder Speicherlimit.';
+            $error = 'Der Backup-Upload überschreitet das Grössenlimit oder den verfügbaren Speicherplatz.';
             last;
           }
           my $offset = 0;
@@ -1208,7 +1246,7 @@ if ($restore_id) {
     $restore_error = escapeHTML($check_json);
   }
 
-  $restore_plan = 'Ziel und gegebenenfalls Volume-Zuordnung pruefen; danach die Restore-Vorschau anfordern. Dabei werden noch keine Dateien veraendert.';
+  $restore_plan = 'Ziel und gegebenenfalls Volume-Zuordnung prüfen; danach die Restore-Vorschau anfordern. Dabei werden noch keine Dateien verändert.';
 }
 
 my $browse_data = undef;
@@ -1277,7 +1315,7 @@ my %cfg_months = map { $_ => 1 } @cfg_months;
 my $all_months_checked = checked_attr($cfg_months{'*'});
 my @month_checked = map { checked_attr($cfg_months{'*'} || $cfg_months{"$_"}) } 0..12;
 
-my $info_backup_root = info_button('Hier legst du fest, wohin die Backups geschrieben werden. Für ein echtes Host-Backup sollte das ein externer Datenträger, ein separates Mount oder ein grosser zweiter Datenspeicher sein. Erkannte Ziele können per Klick oder Drag und Drop übernommen werden. Wenn die Systemkarte selbst ausfällt, hilft ein Backup auf derselben Karte nicht.');
+my $info_backup_root = info_button('Hier legst du fest, wohin die Backups geschrieben werden. Verwende einen separat eingebundenen Datenträger oder eine Netzfreigabe. Erkannte Ziele können per Klick oder Drag und Drop übernommen werden. Wenn der Systemdatenträger ausfällt, hilft ein Backup auf demselben Datenträger nicht.');
 my $info_backup_mode = info_button('Die Sicherungsart bestimmt, ob vorhandene Daten erneut gespeichert werden. Vollbackup erstellt eine eigenständige vollständige Kopie bzw. ein Vollarchiv. Platzsparende Sicherungsstände verwenden bei der Dateisicherung Hardlinks zu einer geeigneten vorherigen Sicherung (bisher: Inkrementeller Snapshot). Bei Portable Sicherung speichert ein verschlüsseltes Repository gemeinsame Datenblöcke nur einmal; dafür zuerst die Repository-Einrichtung mit externer Schlüsselaufbewahrung abschliessen und den automatischen tar.gz-Export bewusst ausschalten. Jeder Stand beschreibt den vollständigen gesicherten Dateibaum, ist aber als einzelner Repository-Ordner nicht eigenständig. Der erste Lauf benötigt eine vollständige Basiskopie. Ein Sicherungsstand ist kein atomarer Dateisystem-Snapshot laufender Datenbanken; Dienste gezielt stoppen oder Datenbank-Dumps erstellen.');
 my $info_sources = info_button(join("\n\n",
   'Datenquellen bestimmen, WAS gesichert wird. Das Backup-Ziel bestimmt, WOHIN geschrieben wird. Das Sicherungsverfahren (bisher Metadaten-Profil) regelt die Speicherung von Dateirechten und Zusatzinformationen. Die Quellenauswahl ist unabhängig vom Gerätetyp, also auch für ODROID und Raspberry Pi gleich.',
@@ -1303,7 +1341,7 @@ my $info_monthdays = info_button('Nur bei monatlichen Backups relevant. Du kanns
 my $info_months = info_button('Nur bei monatlichen Backups relevant. Mit Alle Monate läuft der Monatsplan jeden Monat. Alternativ kannst du einzelne Monate wählen, zum Beispiel Jan, Apr, Jul und Okt für Quartalsbackups.');
 my $info_pre_hook = info_button('Optionales Skript, das direkt vor dem Backup ausgeführt wird. Sinnvoll für Datenbank-Dumps oder das Vorbereiten von Diensten. Das Skript muss absolut angegeben werden und wird aus Sicherheitsgründen nur ausgeführt, wenn es Root gehört und nicht durch andere Benutzer beschreibbar ist.');
 my $info_post_hook = info_button('Optionales Skript, das nach dem Backup ausgeführt wird. Sinnvoll zum Aufräumen, Dienste wieder in einen gewünschten Zustand zu bringen oder Benachrichtigungen auszuführen. Es gelten dieselben Sicherheitsregeln wie beim Skript vor dem Backup.');
-my $info_excludes = info_button('Hier kannst du Pfade vom rsync-Backup ausschliessen, je ein Pfad pro Zeile. Das ist sinnvoll für grosse Medienarchive, Netzwerkshares oder Daten, die separat gesichert werden. Zu viele Ausschlüsse können aber die Wiederherstellung unvollständig machen.');
+my $info_excludes = info_button('Hier kannst du Pfade vom Backup ausschliessen, je ein Pfad pro Zeile. Das gilt für alle Sicherungsverfahren und ist sinnvoll für grosse Medienarchive, Netzfreigaben oder Daten, die separat gesichert werden. Zu viele Ausschlüsse können die Wiederherstellung unvollständig machen. Den tatsächlichen Umfang unter Nächstes Backup prüfen kontrollieren.');
 my $info_runtime_logs = info_button('Seit Paket 1.2.4 werden flüchtige Inhalte der verwalteten LoxBerry-Logbereiche log/plugins und log/system_tmpfs samt bekannten Ramlog-Spiegeln standardmässig ausgelassen. Verzeichnisse und Rechte bleiben erhalten. Daten, Konfigurationen und dauerhafte Installationsprotokolle bleiben enthalten. Aktivieren, wenn diese Diagnoseprotokolle ausdrücklich mitgesichert werden sollen; laufende Logrotation kann dann wieder Hinweise oder Fehler verursachen. Gilt für alle Sicherungsverfahren.');
 my $info_stop_targets = info_button('Wähle gezielt Docker-Container oder sicher steuerbare Dienste aus, die vor dem Backup angehalten und danach wieder gestartet werden. Laufende Dienste werden erkannt; zusätzlich werden LoxBerry-/Plugin-nahe Dienste angezeigt, auch wenn sie gerade inaktiv sind. Kritische LoxBerry-, Web-, SSH-, Netzwerk- und Backup-Dienste werden nicht angeboten und auch bei einer älteren gespeicherten Auswahl nicht gestoppt. Mehrere Namen desselben Dienstes werden zusammengefasst; die Auswahl über einen bisherigen Namen bleibt erhalten. LoxBerry-Plugins ohne eigenen Dienst werden nicht hart beendet; dafür sind Pre-/Post-Backup-Hooks der sichere Weg. Empfohlene Auswahl setzen ersetzt die aktuelle Auswahl durch die erkannten Empfehlungen. Auswahl leeren entfernt alle Häkchen. Beides stoppt noch keinen Dienst: Auswahl kontrollieren und zuerst speichern; wirksam wird sie beim nächsten Backup.');
 my $info_export = info_button('Erstellt nach jedem Backup zusätzlich ein komprimiertes tar.gz-Archiv. Das ist praktisch zum Download, Kopieren oder Archivieren, benötigt aber zusätzlichen Speicherplatz und Zeit. Bei portablen Repository-Sicherungsständen ist dieser automatische Export nicht verfügbar und muss ausdrücklich deaktiviert werden: Einzelne Standordner enthalten nicht alle gemeinsam gespeicherten Datenblöcke.');
@@ -1316,14 +1354,14 @@ my $info_config_import = info_button('Liest eine zuvor exportierte Einstellungsd
 my $info_table = info_button('Diese Liste zeigt vorhandene Backups mit Status, Host, Grösse und Fertigstellungszeit. Nach neuen Backups wird zusätzlich eine kurze Plausibilitätsprüfung angezeigt. Ein vollständiges Backup sollte den Status complete und möglichst Prüfung ok haben, bevor du es für Restore-Tests verwendest.');
 my $info_import = info_button('Importiert ein extern gespeichertes Backup-Archiv im Format tar.gz, zum Beispiel von deinem PC, NAS oder einem anderen Datenträger. Für Restore eines bereits unten gelisteten Backups brauchst du diese Datei-Auswahl nicht.');
 my $info_delete = info_button('Löscht den Backup-Ordner und ein eventuell vorhandenes Export-Archiv dieses Backups. Das kann nicht rückgängig gemacht werden. Bei grossen Backups oder langsamen Datenträgern kann das Löschen mehrere Minuten dauern.');
-my $info_delete_export = info_button('Löscht nur das tar.gz-Exportarchiv dieses Backups. Der eigentliche Backup-Snapshot bleibt erhalten und kann später erneut exportiert werden.');
+my $info_delete_export = info_button('Löscht nur das tar.gz-Exportarchiv dieses Backups. Das eigentliche Backup bleibt erhalten und kann später erneut exportiert werden.');
 my $info_restore = info_button('Wählt dieses Backup für eine Wiederherstellung aus. Danach wird unterhalb der Backup-Liste die Restore-Prüfung mit Bestätigung und Startbutton für genau dieses Backup eingeblendet.');
 my $info_browse = info_button('Öffnet den Datei-Explorer für dieses Backup. Damit kannst du prüfen, welche Dateien im Backup enthalten sind.');
 my $info_browse_pending = info_button('Dieses Backup ist noch nicht vollständig abgeschlossen. Dateien, Restore und Export werden erst freigegeben, wenn Status, Manifest und rootfs vollständig sind.');
 my $info_download = info_button('Export erstellt ein tar.gz-Archiv im Backup-Verzeichnis. Sobald es fertig ist, kann es separat heruntergeladen werden. Die Erstellung grosser Archive läuft im Hintergrund.');
 my $info_download_ready = info_button('Lädt das bereits erstellte tar.gz-Exportarchiv dieses Backups auf deinen Computer herunter. Das ist nicht der Restore; für eine Wiederherstellung bitte den Restore-Button verwenden.');
-my $info_export_recreate = info_button('Erstellt das tar.gz-Exportarchiv für dieses Backup neu. Ein vorhandenes Export-Archiv wird ersetzt; der eigentliche Backup-Snapshot bleibt unverändert.');
-my $info_backup_start = info_button('Prüft zuerst wichtige Voraussetzungen wie rsync, Schreibzugriff, freien Speicher und laufende Docker-Container. Nur wenn eine übergehbare Warnung erkannt wird, erscheint anschließend eine Bestätigung für einen zweiten Startversuch. Echte Fehler können nicht übergangen werden.');
+my $info_export_recreate = info_button('Erstellt das tar.gz-Exportarchiv für dieses Backup neu. Ein vorhandenes Export-Archiv wird ersetzt; das eigentliche Backup bleibt unverändert.');
+my $info_backup_start = info_button('Prüft zuerst wichtige Voraussetzungen wie benötigte Werkzeuge, Schreibzugriff, freien Speicher und laufende Docker-Container. Nur wenn eine übergehbare Warnung erkannt wird, erscheint anschliessend eine Bestätigung für einen zweiten Startversuch. Echte Fehler können nicht übergangen werden.');
 my %action_help = map { $_ => action_info($_) } qw(
   backup-preview storage-info runtime-cleanup-preview diagnostics recover-services stop-backup
   retention-mode retention-buckets log-retention quarantine-retention integrity-enabled integrity-interval
@@ -1334,14 +1372,16 @@ sub render_target_notice {
   my ($target_info) = @_;
   return '<section class="inline-notice loading">Dateisystem-Pr&uuml;fung wird geladen...</section>' unless $target_info && %{$target_info};
   if (exists $target_info->{configured} && !$target_info->{configured}) {
-    my $target_message = escapeHTML($target_info->{message} || 'Noch kein Backup-Verzeichnis festgelegt.');
+    my $target_message = validation_display_text($target_info->{message}, 'Noch kein Backup-Verzeichnis festgelegt.');
     return qq{<section class="inline-notice info"><strong>Backup-Ziel:</strong> $target_message Die Dateisystem-Pr&uuml;fung startet nach dem Speichern automatisch.</section>};
   }
   my $target_state = $target_info->{status} || 'error';
   $target_state = 'error' unless $target_state =~ /^(?:ok|info|warning|error)$/;
-  my $target_message = escapeHTML($target_info->{message} || 'Dateisystem- und Mount-Prüfung lieferte keine Detailmeldung.');
-  my $target_fs = escapeHTML($target_info->{fs_type} || 'unbekannt');
-  my $target_free = escapeHTML($target_info->{available_mb} || 0);
+  # Backend JSON is Unicode; this legacy HTML response is byte-oriented.
+  # ASCII entities preserve umlauts and other characters without a global codec.
+  my $target_message = validation_display_text($target_info->{message}, 'Dateisystem- und Mount-Pr&uuml;fung lieferte keine Detailmeldung.');
+  my $target_fs = validation_display_text($target_info->{fs_type}, 'unbekannt', 160);
+  my $target_free = validation_display_text($target_info->{available_mb}, '0', 64);
   return qq{<section class="inline-notice $target_state"><strong>Dateisystem-Pr&uuml;fung:</strong> $target_message<br><span>Erkannt: <code>$target_fs</code>, frei ca. $target_free MB.</span></section>};
 }
 
@@ -2048,7 +2088,7 @@ $csrf_html
 <input data-role="none" type="hidden" name="failure_token" value="">
 <p class="overview-last-failure" id="overview-last-failure" hidden></p>
 <button data-role="none" type="submit" aria-describedby="acknowledge-failure-note">Hinweis zurücksetzen</button>
-<p class="muted" id="acknowledge-failure-note">Blendet nur diesen Hinweis aus. Es wird nichts repariert oder gelöscht; Protokolle, Prüfergebnisse und offene Dienst-Wiederanläufe bleiben erhalten.</p>
+<p class="muted" id="acknowledge-failure-note">Blendet nur diesen Hinweis aus. Die Fehlerursache wird dadurch nicht behoben. Protokolle, Prüfergebnisse und ausstehende Neustarts von Diensten bleiben erhalten.</p>
 </form>
 <details class="overview-details" id="overview-details">
 <summary>Details und Prüfaktionen</summary>
@@ -2086,6 +2126,15 @@ $csrf_html
 </form>
 </div>
 <details class="notice error" id="task-container-issues" hidden></details>
+<section id="integrity-progress-panel" class="integrity-progress-panel" aria-label="Fortschritt der Integritätsprüfung" hidden>
+<strong id="integrity-progress-title"></strong>
+<progress data-role="none" id="integrity-progress" max="100" aria-labelledby="integrity-progress-title" aria-describedby="integrity-progress-detail"></progress>
+<p id="integrity-progress-detail"></p>
+<p class="muted" id="integrity-progress-age"></p>
+</section>
+<section id="integrity-result" class="notice integrity-result" role="status" aria-live="polite" hidden>
+<strong id="integrity-result-title"></strong><p id="integrity-result-text"></p>
+</section>
 <pre class="terminal" id="task-log">Noch keine Live-Ausgabe vorhanden.</pre>
 <div class="task-actions"><button data-role="none" type="button" id="log-follow">Zum Ende des Logs</button><a data-ajax="false" class="button-link" id="download-task-log" hidden>Vollständiges Log herunterladen</a></div>
 <p class="muted">Die Live-Ansicht zeigt den letzten Log-Ausschnitt. Das vollständige Original steht als Download bereit. Beim Hochscrollen bleibt deine Leseposition erhalten.</p>

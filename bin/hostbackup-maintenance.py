@@ -44,6 +44,65 @@ def now():
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+class IntegrityProgress:
+    """Optional, bounded stderr telemetry; never part of verification evidence.
+
+    Entries count completed path inspections. Files count unique regular files
+    actually hashed, not hardlink aliases. Bytes count data read by the hasher;
+    native trees and repository engines have no cheaply known byte total.
+    """
+    def __init__(self, stream=None, clock=None, wall_clock=None):
+        self.stream = sys.stderr if stream is None else stream
+        self.clock = time.monotonic if clock is None else clock
+        self.wall_clock = time.time if wall_clock is None else wall_clock
+        self.phase = "reading"
+        self.entries_checked = 0
+        self.files_checked = 0
+        self.bytes_read = 0
+        self.bytes_total = None
+        self.last_emitted = None
+        self.output_failed = False
+
+    def start(self, phase, bytes_total=None):
+        if phase not in ("reading", "comparing", "repository"):
+            raise ValueError("Invalid integrity progress phase.")
+        self.phase = phase
+        self.bytes_total = bytes_total
+        self.emit(force=True)
+
+    def read(self, size):
+        self.bytes_read += size
+        # A concurrently growing archive no longer has the total observed at
+        # the start. Its existing after-read safety check still rejects it.
+        if self.bytes_total is not None and self.bytes_read > self.bytes_total:
+            self.bytes_total = None
+        self.emit()
+
+    def complete_entry(self, hashed_file=False):
+        self.entries_checked += 1
+        self.files_checked += bool(hashed_file)
+        self.emit()
+
+    def emit(self, force=False):
+        if self.output_failed:
+            return
+        moment = self.clock()
+        if not force and self.last_emitted is not None and moment - self.last_emitted < 5:
+            return
+        record = {"schema_version": 1, "kind": "integrity", "phase": self.phase,
+                  "updated_at": int(self.wall_clock()), "entries_checked": self.entries_checked,
+                  "files_checked": self.files_checked, "bytes_read": self.bytes_read,
+                  "bytes_total": self.bytes_total}
+        try:
+            print("HOSTBACKUP_PROGRESS " + json.dumps(record, separators=(",", ":")),
+                  file=self.stream, flush=True)
+        except (OSError, ValueError):
+            # Closing a UI/log pipe must not turn a valid scan into a failure
+            # or alter its baseline. Stop telemetry, not the integrity check.
+            self.output_failed = True
+        self.last_emitted = moment
+
+
 def identifier(value):
     if not ID.fullmatch(value) or ".." in value:
         fail("Invalid backup or task identifier.")
@@ -358,7 +417,7 @@ def storage(root, state):
             "ignored": ignored}
 
 
-def file_hash(path, info):
+def file_hash(path, info, on_bytes=None):
     # A regular file can be replaced after lstat. Do not wait for a writer if
     # that path became a FIFO, or acquire a controlling terminal from a device.
     flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -372,26 +431,39 @@ def file_hash(path, info):
         hasher = hashlib.sha256()
         for block in iter(lambda: source.read(1024 * 1024), b""):
             hasher.update(block)
+            if on_bytes is not None:
+                on_bytes(len(block))
         after = os.fstat(source.fileno())
         if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns):
             fail("File changed during integrity inspection.")
     return hasher.hexdigest()
 
 
-def integrity_entries(target, connection):
+def integrity_entries(target, connection, progress=None):
     rootfs = target / "rootfs"
     if rootfs.is_symlink():
         fail("Backup rootfs must not be a symlink.")
-    items = walk_data(rootfs) if rootfs.is_dir() else [(target / "rootfs.tar", "rootfs.tar", file_info(target / "rootfs.tar"))]
+    if rootfs.is_dir():
+        items = walk_data(rootfs)
+        total_bytes = None
+    else:
+        archive_info = file_info(target / "rootfs.tar")
+        items = [(target / "rootfs.tar", "rootfs.tar", archive_info)]
+        total_bytes = archive_info.st_size
+    if progress is not None:
+        progress.start("reading", total_bytes)
     for path, relative, info in items:
+        hashed_file = False
         value = {"mode": stat.S_IMODE(info.st_mode), "uid": info.st_uid, "gid": info.st_gid}
         if stat.S_ISREG(info.st_mode):
             inode = (info.st_dev, info.st_ino)
             cache_key = f"{inode[0]}:{inode[1]}"
             cached = connection.execute("SELECT hash, first_path FROM inode_cache WHERE inode=?", (cache_key,)).fetchone()
             if cached is None:
-                cached = (file_hash(path, info), relative)
+                hashed = file_hash(path, info) if progress is None else file_hash(path, info, on_bytes=progress.read)
+                cached = (hashed, relative)
                 connection.execute("INSERT INTO inode_cache VALUES(?,?,?)", (cache_key, *cached))
+                hashed_file = True
             value.update(type="file", size=info.st_size, sha256=cached[0],
                          hardlink_group=cached[1], allocated_bytes=allocated(info))
         elif stat.S_ISLNK(info.st_mode):
@@ -415,6 +487,8 @@ def integrity_entries(target, connection):
                                    for name in sorted(os.listxattr(path, follow_symlinks=False))}
             except OSError as error:
                 value["xattrs_unreadable"] = error.errno
+        if progress is not None:
+            progress.complete_entry(hashed_file)
         yield relative, value
 
 
@@ -606,7 +680,7 @@ def load_integrity_report(report_path, backup_id, record):
     return {**report, "report_available": True}
 
 
-def integrity(root, state, backup_id, report_only=False, record_only=False):
+def integrity(root, state, backup_id, report_only=False, record_only=False, progress=None):
     target, record, identity, baseline_path, report_path = integrity_paths(root, state, backup_id)
     if report_only:
         report = load_integrity_report(report_path, backup_id, record)
@@ -618,6 +692,8 @@ def integrity(root, state, backup_id, report_only=False, record_only=False):
         # There is no mutable per-file baseline for encrypted immutable objects.
         # --record validates structure; the explicit content check reads shared
         # repository data through the engine and remains distinct from a restore.
+        if progress is not None:
+            progress.start("repository")
         adapter.check(read_data=not record_only)
         report = {"backup_id": backup_id, "status": "structure_verified" if record_only else "verified",
                   "checked_at": now(), "manifest_sha256": record["manifest_sha256"],
@@ -625,8 +701,10 @@ def integrity(root, state, backup_id, report_only=False, record_only=False):
                   "repository_id": committed["repository_id"], "commit_snapshot_id": committed["commit_id"],
                   "data_snapshot_id": committed["data_snapshot_id"],
                   "verification_scope": "repository-structure" if record_only else "entire-shared-repository-data",
-                  "message": "Repository integrity is not a metadata roundtrip or a boot/restore test."}
+                  "message": "Die Integritaetspruefung des Repositorys ersetzt weder den Vergleich wiederhergestellter Metadaten noch einen vollstaendigen Wiederherstellungs- und Systemstarttest."}
         atomic_json(report_path, report)
+        if progress is not None:
+            progress.emit(force=True)
         return {**report, **restore_test_summary(state, identity, record)}
     baseline = None
     legacy_special_entries = 0
@@ -660,7 +738,8 @@ def integrity(root, state, backup_id, report_only=False, record_only=False):
         connection.execute("CREATE TABLE inode_cache(inode TEXT PRIMARY KEY,hash TEXT NOT NULL,first_path TEXT NOT NULL)")
         connection.execute("CREATE TABLE metadata(name TEXT PRIMARY KEY,value TEXT NOT NULL)")
         total = 0
-        for relative, value in integrity_entries(target, connection):
+        entries = integrity_entries(target, connection) if progress is None else integrity_entries(target, connection, progress)
+        for relative, value in entries:
             connection.execute("INSERT INTO entries VALUES(?,?)", (relative, json.dumps(value, sort_keys=True)))
             total += 1
             checked_files += value["type"] == "file"
@@ -676,6 +755,8 @@ def integrity(root, state, backup_id, report_only=False, record_only=False):
             os.chmod(temporary, 0o600)
             os.replace(temporary, baseline_path)
         else:
+            if progress is not None:
+                progress.start("comparing", progress.bytes_total)
             connection.execute("ATTACH DATABASE ? AS baseline", (baseline_path.as_uri() + "?mode=ro",))
             # Older indexes did not retain the concrete special-file kind.
             # Inspect candidates as a stream without requiring SQLite JSON1.
@@ -715,6 +796,8 @@ UNION ALL SELECT current.path,'changed' FROM entries current
             "Ein vollstaendiger Metadatenvergleich ist damit nicht moeglich; dies allein beweist keine beschaedigten Dateiinhalte. "
             "Weitere aufgefuehrte Abweichungen separat pruefen. Die Vergleichsbasis bleibt unveraendert und wird nicht automatisch neu erstellt.")
     atomic_json(report_path, report)
+    if progress is not None:
+        progress.emit(force=True)
     return {**report, **restore_test_summary(state, identity, record)}
 
 
@@ -1072,6 +1155,7 @@ def main():
     parser.add_argument("--record", action="store_true")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--report", action="store_true")
+    parser.add_argument("--progress", action="store_true", help="Emit bounded integrity progress to stderr.")
     parser.add_argument("--apply")
     parser.add_argument("--caller-pid", type=int)
     parser.add_argument("--marker")
@@ -1079,6 +1163,8 @@ def main():
     parser.add_argument("--tested-at")
     parser.add_argument("--note", default="")
     args = parser.parse_args()
+    if args.progress and args.action != "integrity":
+        parser.error("--progress is only available for integrity")
     config = read_json(pathlib.Path(args.config)) if args.config else {}
     root = real_dir(args.root) if args.root else None
     if args.action not in ("cleanup-runtime", "diagnostics") and root is None:
@@ -1092,7 +1178,8 @@ def main():
     elif args.action == "integrity-due":
         result = integrity_due(root, args.state, config)
     elif args.action == "integrity":
-        result = integrity(root, args.state, args.backup_id, args.report, args.record)
+        result = integrity(root, args.state, args.backup_id, args.report, args.record,
+                           progress=IntegrityProgress() if args.progress else None)
     elif args.action == "repository-check":
         result = repository_check(root, args.state, args.backup_id)
     elif args.action == "repository-forget":

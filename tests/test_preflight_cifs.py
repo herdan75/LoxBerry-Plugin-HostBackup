@@ -209,7 +209,7 @@ class CifsPreflightIntegrationTests(unittest.TestCase):
         self.assert_metadata_ok(data)
         self.assert_unknown_inodes(data)
         self.assertTrue(next(item for item in data["checks"]
-                             if item["name"] == "Portable Repository und Wiederherstellungsschluessel")["ok"])
+                             if item["name"] == "Portables Repository und Wiederherstellungsschluessel")["ok"])
 
     def test_real_cifs_unknown_inodes_do_not_hide_metadata_failure(self):
         data = self.preflight(mode="network-compatible")

@@ -102,9 +102,100 @@ assert.equal(Object.keys(changed).length,0);
 assert.equal(ui.logViewport(0,500,2000),false);
 assert.equal(ui.logViewport(1480,500,2000),true);
 assert.equal(ui.phaseLabel('retention'),'Aufbewahrung prüfen und alte Backups bereinigen');
-assert.equal(ui.phaseLabel('copying'),'copying');
+assert.equal(ui.phaseLabel('copying'),'Daten kopieren');
 assert.equal(ui.phaseLabel('selecting_sources'),'Ausgewählte Datenquellen erfassen');
+assert.equal(ui.phaseLabel('verifying'),'Gesicherte Daten prüfen');
+assert.equal(ui.phaseLabel('baseline_created'),'Prüfsummen erstellt');
+assert.equal(ui.phaseLabel('verified'),'Vergleich bestanden');
+assert.equal(ui.phaseLabel('changed'),'Abweichungen gefunden');
+assert.equal(ui.phaseLabel('preparing'),'Wiederherstellung vorbereiten');
+assert.equal(ui.phaseLabel('recovered_after_interruption'),'Dienst-Wiederanlauf nach Unterbrechung abgeschlossen');
 assert.equal(ui.phaseLabel('future-phase'),'future-phase');
+const progressNow=1800000000;
+const progressRecord={schema_version:1,kind:'integrity',phase:'reading',updated_at:progressNow-10,entries_checked:3,files_checked:2,bytes_read:4096,bytes_total:8192};
+const progressLine=value=>'HOSTBACKUP_PROGRESS '+JSON.stringify(value);
+assert.deepEqual(ui.integrityProgress(progressLine(progressRecord),progressNow),progressRecord,'Progress records are parsed without manufacturing a completion state');
+assert.deepEqual(ui.integrityProgress('ordinary log\r\n'+progressLine(progressRecord)+'\r\n',progressNow),progressRecord,'CRLF logs and ordinary messages preserve the real record');
+const newerProgress={...progressRecord,updated_at:progressNow,bytes_read:8192};
+assert.deepEqual(ui.integrityProgress(progressLine(progressRecord)+'\n'+progressLine(newerProgress)+'\nfinal report follows',progressNow),newerProgress,'Use the last valid measured record, not the first');
+assert.deepEqual(ui.integrityProgress(progressLine(progressRecord)+'\nHOSTBACKUP_PROGRESS {"schema_version":1',progressNow),progressRecord,'A truncated newest record must not destroy the previous complete measurement');
+assert.deepEqual(ui.integrityProgress(progressLine(progressRecord)+'\n'+progressLine({...newerProgress,kind:'backup'}),progressNow),progressRecord,'Unrelated progress does not replace an integrity measurement');
+for(const phase of ['structure','reading','comparing','repository']) {
+  const record={...progressRecord,phase,bytes_total:null};
+  assert.deepEqual(ui.integrityProgress(progressLine(record),progressNow),record,'Unknown totals stay unknown in phase '+phase);
+}
+const zeroProgress={...progressRecord,entries_checked:0,files_checked:0,bytes_read:0,bytes_total:0};
+assert.deepEqual(ui.integrityProgress(progressLine(zeroProgress),progressNow),zeroProgress,'An empty measured payload is not converted into a fictional nonzero total');
+assert.equal(ui.integrityProgress(progressLine({...progressRecord,bytes_total:null}),progressNow).bytes_total,null,'Do not infer a total or percentage for native directory scans');
+assert.deepEqual(ui.integrityProgress(progressLine({...progressRecord,updated_at:progressNow+60}),progressNow),{...progressRecord,updated_at:progressNow+60},'Bounded server clock skew is tolerated');
+assert.deepEqual(ui.integrityProgress(progressLine({...progressRecord,updated_at:1}),progressNow),{...progressRecord,updated_at:1},'An old measurement retains its age instead of pretending that new work occurred');
+for(const field of ['schema_version','kind','phase','updated_at','entries_checked','files_checked','bytes_read','bytes_total']) {
+  const missing={...progressRecord};delete missing[field];
+  assert.equal(ui.integrityProgress(progressLine(missing),progressNow),null,'Missing required field: '+field);
+}
+for(const field of ['updated_at','entries_checked','files_checked','bytes_read']) {
+  for(const bad of [null,true,false,'1',{},[],[1],-1,0.5,Number.MAX_SAFE_INTEGER+1]) {
+    assert.equal(ui.integrityProgress(progressLine({...progressRecord,[field]:bad}),progressNow),null,'Invalid integer '+field+': '+JSON.stringify(bad));
+  }
+}
+for(const bad of [true,false,'8192',{},[],[8192],-1,0.5,Number.MAX_SAFE_INTEGER+1,4095]) {
+  assert.equal(ui.integrityProgress(progressLine({...progressRecord,bytes_total:bad}),progressNow),null,'Invalid or contradicting total: '+JSON.stringify(bad));
+}
+for(const bad of [null,true,1,'','unknown','reading\n','reading\r','reading\u2028',['reading'],{}]) {
+  assert.equal(ui.integrityProgress(progressLine({...progressRecord,phase:bad}),progressNow),null,'Progress phase must be one exact known string: '+JSON.stringify(bad));
+}
+for(const patch of [{schema_version:'1'},{schema_version:2},{kind:'backup'},{kind:['integrity']},{updated_at:progressNow+61},{files_checked:4}]) {
+  assert.equal(ui.integrityProgress(progressLine({...progressRecord,...patch}),progressNow),null,'Invalid schema, kind, future time or contradictory counters: '+JSON.stringify(patch));
+}
+for(const now of [undefined,null,'1800000000',NaN,Infinity,-Infinity]) {
+  assert.equal(ui.integrityProgress(progressLine(progressRecord),now),null,'The current time must be a finite number');
+}
+for(const value of [null,[],[progressRecord],true,false,'reading',1]) {
+  assert.equal(ui.integrityProgress(progressLine(value),progressNow),null,'A record must be a schema-bearing object');
+}
+for(const body of ['', '{', '{"bytes_read":NaN}', '{"bytes_read":Infinity}', JSON.stringify(progressRecord).replace('"bytes_read":4096','"bytes_read":1e400')]) {
+  assert.equal(ui.integrityProgress('HOSTBACKUP_PROGRESS '+body,progressNow),null,'Malformed or nonfinite JSON cannot become a progress record');
+}
+for(const prefix of ['ordinary log: ',' ','x','hostbackup_progress ','HOSTBACKUP_PROGRESS_EXTRA ']) {
+  assert.equal(ui.integrityProgress(prefix+progressLine(progressRecord),progressNow),null,'The marker must start its own line, not occur inside other output');
+}
+assert.equal(ui.integrityProgress(progressLine({...progressRecord,padding:'x'.repeat(4096)}),progressNow),null,'An oversized record is ignored');
+assert.equal(ui.integrityProgress(progressLine(progressRecord)+'\n'+'x'.repeat(32768),progressNow),null,'Old measurements outside the bounded tail are not scanned');
+assert.deepEqual(ui.integrityProgress('x'.repeat(40000)+'\n'+progressLine(progressRecord),progressNow),progressRecord,'A recent complete record survives a large log prefix');
+const boundaryTail=progressLine(progressRecord)+'\n'+'x'.repeat(32768-progressLine(progressRecord).length-1);
+assert.equal(ui.integrityProgress('ordinary log prefix: '+boundaryTail,progressNow),null,'Tail truncation must not turn an inline marker into a new line');
+assert.deepEqual(ui.integrityProgress('ordinary log prefix\n'+boundaryTail,progressNow),progressRecord,'A real line boundary exactly at the tail limit remains valid');
+assert.equal(JSON.stringify(progressRecord),JSON.stringify({schema_version:1,kind:'integrity',phase:'reading',updated_at:progressNow-10,entries_checked:3,files_checked:2,bytes_read:4096,bytes_total:8192}),'Parsing never changes input evidence');
+const baselineOutcome=ui.integrityOutcome('finished','baseline_created');
+assert.equal(baselineOutcome.tone,'info');
+assert.match(baselineOutcome.title,/Prüfsummen.*erstellt/);
+assert.doesNotMatch(baselineOutcome.title,/bestanden/,'Creating a comparison baseline is not a passed content comparison');
+assert.match(baselineOutcome.text,/keinen früheren Vergleichsstand/);
+assert.match(baselineOutcome.text,/Restore-Test wurde nicht durchgeführt/);
+for(const phase of ['verified','ok']) {
+  const outcome=ui.integrityOutcome('finished',phase);
+  assert.equal(outcome.tone,'ok');assert.match(outcome.title,/bestanden/);
+  assert.match(outcome.text,/ersetzt keinen Wiederherstellungstest/);
+}
+const changedOutcome=ui.integrityOutcome('failed','changed');
+assert.equal(changedOutcome.tone,'warning');assert.match(changedOutcome.title,/Abweichungen/);
+assert.match(changedOutcome.text,/Vergleichsbasis wurde nicht ersetzt/);
+assert.match(changedOutcome.text,/nicht allein beschädigte Dateiinhalte/);
+for(const state of ['failed','cleanup_failed','error','interrupted','stopped']) {
+  const outcome=ui.integrityOutcome(state,'verifying');
+  assert.equal(outcome.tone,'error');assert.match(outcome.text,/Integrität wurde nicht bestätigt/);
+  assert.match(outcome.text,/früheren Lauf/);
+  assert.equal(ui.integrityOutcome(state,'baseline_created').tone,'error','A failure cannot become success from its previous phase');
+}
+assert.match(ui.integrityOutcome('stopped','verifying').title,/abgebrochen/);
+for(const state of ['running','starting','queued','stale','future-state',undefined,null]) {
+  assert.equal(ui.integrityOutcome(state,'verified'),null,'An unfinished or unknown task is not declared verified');
+}
+for(const phase of ['structure','comparing','future-phase',undefined,null]) {
+  const outcome=ui.integrityOutcome('finished',phase);
+  assert.equal(outcome.tone,'info');assert.doesNotMatch(outcome.title,/bestanden/);
+  assert.match(outcome.text,/noch keinen erfolgreichen Inhaltsvergleich/);
+}
 const localSources=ui.sourceSelection('{"policy":"local","overrides":{"/media/smb/allowed":true,"/media/usb/backup":false}}');
 assert.equal(ui.sourceIncluded(localSources,{path:'/media/usb/data',kind:'local',selectable:true}),true);
 assert.equal(ui.sourceIncluded(localSources,{path:'/media/smb/nas',kind:'network',selectable:true}),false);

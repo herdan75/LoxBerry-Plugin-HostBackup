@@ -161,8 +161,8 @@ class Probe:
             message += "ist fehlgeschlagen: " + "; ".join(check["name"] for check in failed) + "."
             advice.append("Details zeigen den fehlgeschlagenen Kopier- oder Wiederherstellungsschritt; die Sicherheitspruefung bleibt aktiv.")
             if self.mode != "portable-archive":
-                advice.append("Bei CIFS/NFS feste UID/GID, file_mode/dir_mode sowie Unterstuetzung fuer Rechte, ACLs, Links und Sparse-Dateien pruefen. Network Compatible laesst nur xattrs und File Capabilities weg.")
-                advice.append("Falls das Ziel Linux-Metadaten nicht erhalten kann: Portable Archive speichert sie im Archiv. Nur Vollbackup, keine inkrementellen Snapshots; Restore nur offline/in einer Rescue-Umgebung. Dieses Profil muss ebenfalls die Zielpruefung bestehen.")
+                advice.append("Bei CIFS/NFS feste UID/GID, file_mode/dir_mode sowie Unterstuetzung fuer Rechte, ACLs, Links und Sparse-Dateien pruefen. Dateisicherung mit reduzierten Metadaten (Network Compatible) laesst nur xattrs und File Capabilities weg.")
+                advice.append("Falls das Ziel Linux-Metadaten nicht erhalten kann: Portable Sicherung speichert sie innerhalb des Backupformats. Vollbackups sind direkt moeglich; platzsparende Sicherungsstaende benoetigen ein eingerichtetes Repository und einen extern gesicherten Wiederherstellungsschluessel. Vollstaendige System-Restores erfolgen offline/in einer Rescue-Umgebung. Die Zielpruefung muss auch dabei erfolgreich sein.")
         else:
             message += "erfolgreich: Dateninhalt, UID/GID, Rechte, Symlink, Hardlinks und Sparse-Datei zurueckgespielt und verglichen."
             for key, label in (("acl-values", "ACL-Werte"), ("xattr-values", "xattr-Werte"),
@@ -204,8 +204,8 @@ def prepare_source(probe, source):
     probe.add("source-fixture", "Lokale Testdateien", True, "Private Testdaten mit UID/GID, Rechten, Links und Sparse-Datei angelegt.")
     enabled = {"acl": False, "xattr": False, "capability": False}
     if probe.mode == "network-compatible":
-        probe.skipped("xattr-values", "xattrs", "Im Profil Network Compatible bewusst ausgelassen.")
-        probe.skipped("capability-values", "File Capabilities", "Im Profil Network Compatible bewusst ausgelassen.")
+        probe.skipped("xattr-values", "xattrs", "Bei Dateisicherung mit reduzierten Metadaten (Network Compatible) bewusst ausgelassen.")
+        probe.skipped("capability-values", "File Capabilities", "Bei Dateisicherung mit reduzierten Metadaten (Network Compatible) bewusst ausgelassen.")
     else:
         if all(shutil.which(tool) for tool in ("setfattr", "getfattr")):
             enabled["xattr"] = True

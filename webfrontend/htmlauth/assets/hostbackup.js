@@ -67,7 +67,54 @@
     return changed;
   }
   function logViewport(scrollTop, clientHeight, scrollHeight) { return scrollHeight - scrollTop - clientHeight < 40; }
-  function phaseLabel(phase) { return ({ retention: 'Aufbewahrung prüfen und alte Backups bereinigen', selecting_sources: 'Ausgewählte Datenquellen erfassen' })[phase] || phase; }
+  function phaseLabel(phase) { return ({
+    retention: 'Aufbewahrung prüfen und alte Backups bereinigen', selecting_sources: 'Ausgewählte Datenquellen erfassen',
+    verifying: 'Gesicherte Daten prüfen', baseline_created: 'Prüfsummen erstellt', verified: 'Vergleich bestanden', changed: 'Abweichungen gefunden',
+    copying: 'Daten kopieren', queued: 'Wartet auf den Start', launched: 'Vorgang gestartet', initializing: 'Sicherung vorbereiten',
+    preflight: 'Voraussetzungen prüfen', pre_hook: 'Skript vor dem Backup ausführen', post_hook: 'Skript nach dem Backup ausführen',
+    stopping_services: 'Ausgewählte Dienste und Container anhalten', restarting_services: 'Zuvor gestoppte Dienste und Container wieder starten',
+    validating: 'Abschlussprüfung durchführen', recording_integrity: 'Prüfsummen für spätere Vergleiche speichern',
+    archiving: 'Exportarchiv erstellen', inspecting: 'Sicherungsdateien prüfen', extracting: 'Archiv entpacken',
+    planning: 'Wiederherstellung vorbereiten', preparing: 'Wiederherstellung vorbereiten', restoring: 'Dateien wiederherstellen',
+    failed: 'Vorgang fehlgeschlagen', complete: 'Abgeschlossen', stopped: 'Vorgang gestoppt',
+    process_missing: 'Vorgangsprozess nicht mehr erreichbar', preflight_error: 'Vorprüfung fehlgeschlagen',
+    preflight_warning: 'Vorprüfung erfordert eine Bestätigung', busy: 'Durch einen anderen Vorgang blockiert',
+    cleanup_failed: 'Abschluss oder Wiederanlauf von Diensten fehlgeschlagen', launch_failed: 'Vorgang konnte nicht gestartet werden',
+    export_failed: 'Zusätzlicher Export fehlgeschlagen', target_unavailable: 'Backup-Ziel nicht erreichbar',
+    recovery_missing_containers: 'Frühere Container sind nicht mehr vorhanden',
+    recovered_after_interruption: 'Dienst-Wiederanlauf nach Unterbrechung abgeschlossen'
+  })[phase] || phase; }
+  function taskStateLabel(state) { return ({running:'läuft',starting:'startet',queued:'wartet',finished:'abgeschlossen',failed:'fehlgeschlagen',cleanup_failed:'fehlgeschlagen; Wiederanlauf unvollständig',stopped:'gestoppt',interrupted:'unterbrochen',stale:'ohne neue Ausgabe',error:'Status nicht verfügbar'})[state] || String(state || ''); }
+  function integrityProgress(content, now) {
+    var text = normalizeLogForDisplay(content), start = Math.max(0, text.length - 32768);
+    if (start > 0 && text[start - 1] !== '\n') { var newline = text.indexOf('\n', start); if (newline < 0) return null; start = newline + 1; }
+    var lines = text.slice(start).split('\n');
+    for (var index = lines.length - 1; index >= 0; index--) {
+      var line = lines[index];
+      if (!line.startsWith('HOSTBACKUP_PROGRESS ') || line.length > 4096) continue;
+      try {
+        var value = JSON.parse(line.slice(20));
+        if (!value || Array.isArray(value) || value.schema_version !== 1 || value.kind !== 'integrity' ||
+            typeof value.phase !== 'string' || ['structure','reading','comparing','repository'].indexOf(value.phase) < 0) continue;
+        if (!['updated_at','entries_checked','files_checked','bytes_read'].every(function (key) { return Number.isSafeInteger(value[key]) && value[key] >= 0; })) continue;
+        if (value.files_checked > value.entries_checked) continue;
+        if (value.bytes_total !== null && (!Number.isSafeInteger(value.bytes_total) || value.bytes_total < value.bytes_read)) continue;
+        if (!Number.isFinite(now) || value.updated_at > now + 60) continue;
+        return value;
+      } catch (ignore) { /* A bounded log tail can start/end in a partial record. */ }
+    }
+    return null;
+  }
+  function integrityOutcome(state, phase) {
+    if (state === 'finished') {
+      if (phase === 'baseline_created') return { tone: 'info', title: 'Prüfsummen erfolgreich erstellt – Vergleichsbasis gespeichert', text: 'Die Dateien wurden gelesen und ihre Prüfsummen gespeichert. Es gab noch keinen früheren Vergleichsstand. Eine erneute Prüfung vergleicht die Dateien mit dieser Basis; ein Restore-Test wurde nicht durchgeführt.' };
+      if (phase === 'verified' || phase === 'ok') return { tone: 'ok', title: 'Integritätsprüfung bestanden', text: 'Für den geprüften Umfang wurden keine Abweichungen gemeldet. Umfang und Details stehen im Prüfbericht. Dies ersetzt keinen Wiederherstellungstest.' };
+      return { tone: 'info', title: 'Prüfvorgang abgeschlossen', text: 'Bitte das Ergebnis im Prüfbericht dieses Backups ansehen. Der Abschluss allein bestätigt noch keinen erfolgreichen Inhaltsvergleich.' };
+    }
+    if (state === 'failed' && phase === 'changed') return { tone: 'warning', title: 'Abweichungen von der Vergleichsbasis gefunden', text: 'Die Prüfung konnte die Übereinstimmung nicht bestätigen. Im Prüfbericht stehen die betroffenen Dateien oder Metadaten. Die Vergleichsbasis wurde nicht ersetzt. Bitte die Details prüfen; eine Abweichung beweist nicht allein beschädigte Dateiinhalte.' };
+    if (/^(failed|cleanup_failed|error|interrupted|stopped)$/.test(state)) return { tone: 'error', title: state === 'stopped' ? 'Integritätsprüfung abgebrochen' : 'Integritätsprüfung nicht erfolgreich abgeschlossen', text: 'Die Integrität wurde nicht bestätigt. Bitte die Fehlermeldung im Protokoll prüfen. Ein bereits vorhandener Prüfbericht kann von einem früheren Lauf stammen; das Prüfdatum beachten.' };
+    return null;
+  }
   function containerIssueMessages(issues) {
     if (!Array.isArray(issues)) return [];
     return issues.slice(0, 100).filter(function (issue) {
@@ -86,14 +133,14 @@
         missing: {
           title: 'Container „' + name + '“ ist unter seiner ursprünglichen ID nicht mehr vorhanden',
           short: name + ' — ursprünglicher Container nicht mehr vorhanden',
-          explanation: 'Bei der Kontrolle ' + when + ' war der zuvor gestoppte Container entfernt. Eine Neuerstellung ist möglich, aber damit nicht nachgewiesen. Ein Ersatzcontainer wurde nicht automatisch ausgewählt.',
+          explanation: 'Bei der Kontrolle ' + when + ' war der zuvor gestoppte Container unter seiner ursprünglichen ID nicht mehr vorhanden. Eine Neuerstellung ist möglich, aber damit nicht nachgewiesen. Ein Ersatzcontainer wurde nicht automatisch ausgewählt.',
           advice: 'Bitte in der zugehörigen Anwendung oder Containerverwaltung prüfen, ob ein Update oder eine automatische Neuerstellung erfolgt ist. Diese Vorgänge für die Sicherungszeit pausieren; danach die Stoppauswahl kontrollieren, erneut prüfen und sichern.'
         },
         unavailable: {
           title: 'Docker-Zustand von „' + name + '“ konnte nicht geprüft werden',
           short: name + ' — Docker-Zustand nicht ermittelbar',
           explanation: 'Die Kontrolle ' + when + ' konnte den gestoppten Zustand nicht bestätigen. Dies ist kein Nachweis für einen Neustart oder eine Löschung.',
-          advice: 'Bitte prüfen, ob Docker erreichbar ist und die Containerübersicht geladen werden kann. Nach Behebung erneut prüfen und sichern; bleibt der Fehler bestehen, das vollständige Backup-Log zur Diagnose verwenden.'
+          advice: 'Bitte prüfen, ob Docker erreichbar ist und die Containerübersicht geladen werden kann. Nach Behebung des Problems erneut prüfen und sichern. Bleibt der Fehler bestehen, das vollständige Backup-Log zur Diagnose verwenden.'
         }
       };
       return Object.assign({ id: issue.id }, messages[issue.state]);
@@ -137,7 +184,7 @@
     var allSourcesNotice = 'Alle eingebundenen Quellen: Auch Netzfreigaben werden mitgesichert. Fuer einen begrenzten Umfang lokale Laufwerke waehlen und Netzfreigaben einzeln aktivieren.';
     return (notices || []).filter(function (notice) { return notice !== legacyNotice && notice !== allSourcesNotice; }).concat(errors || []);
   }
-  var core = { normalizeLogForDisplay: normalizeLogForDisplay, controlState: controlState, validStopTargetName: validStopTargetName, validStopTargetValue: validStopTargetValue, stopTargetSelection: stopTargetSelection, validateSettings: validateSettings, updateDirty: updateDirty, logViewport: logViewport, phaseLabel: phaseLabel, containerIssueMessages: containerIssueMessages, metadataLabel: metadataLabel, backupModeLabel: backupModeLabel, advancedMetadata: advancedMetadata, sourceSelection: sourceSelection, sourceIncluded: sourceIncluded, sourceDisplayGroup: sourceDisplayGroup, sourceNotices: sourceNotices };
+  var core = { normalizeLogForDisplay: normalizeLogForDisplay, controlState: controlState, validStopTargetName: validStopTargetName, validStopTargetValue: validStopTargetValue, stopTargetSelection: stopTargetSelection, validateSettings: validateSettings, updateDirty: updateDirty, logViewport: logViewport, phaseLabel: phaseLabel, integrityProgress: integrityProgress, integrityOutcome: integrityOutcome, containerIssueMessages: containerIssueMessages, metadataLabel: metadataLabel, backupModeLabel: backupModeLabel, advancedMetadata: advancedMetadata, sourceSelection: sourceSelection, sourceIncluded: sourceIncluded, sourceDisplayGroup: sourceDisplayGroup, sourceNotices: sourceNotices };
   if (typeof module !== 'undefined' && module.exports) module.exports = core;
   if (!root.document) return;
   var document = root.document;
@@ -230,7 +277,7 @@
   function renderRepositoryStatus(errorMessage) {
     var panel = byId('portable-repository-panel'), status = byId('repository-status'); if (!panel || !status) return;
     var data = repositoryState, usable = !!(data && data.available === true && panel.dataset.configLoaded === '1');
-    status.textContent = errorMessage || (repositoryLoading ? 'Repository-Status wird gelesen…' : !data ? 'Status noch nicht geladen. Es wird nichts automatisch eingerichtet.' : !data.available ? 'Portable Sicherungsstände sind mit dieser Laufzeit oder diesem Ziel noch nicht verfügbar. Vollarchive und bestehende Sicherungen bleiben unverändert.' : !data.initialized ? 'Am gespeicherten Ziel ist noch kein Repository eingerichtet.' : data.key_confirmed ? 'Repository eingerichtet; sichere Aufbewahrung der Wiederherstellungsdatei bestätigt.' : data.key_exported ? 'Wiederherstellungsdatei wurde zum Download bereitgestellt. Jetzt ausserhalb dieses LoxBerry aufbewahren und anschliessend bestätigen.' : 'Repository eingerichtet. Die Wiederherstellungsdatei muss noch heruntergeladen und sicher aufbewahrt werden.');
+    status.textContent = errorMessage || (repositoryLoading ? 'Repository-Status wird gelesen…' : !data ? 'Status noch nicht geladen. Es wird nichts automatisch eingerichtet.' : !data.available ? 'Portable Sicherungsstände sind mit dieser Installation oder diesem Ziel noch nicht verfügbar. Vollarchive und bestehende Sicherungen bleiben unverändert.' : !data.initialized ? 'Am gespeicherten Ziel ist noch kein Repository eingerichtet.' : data.key_confirmed ? 'Repository eingerichtet; sichere Aufbewahrung der Wiederherstellungsdatei bestätigt.' : data.key_exported ? 'Wiederherstellungsdatei wurde zum Download bereitgestellt. Jetzt ausserhalb dieses LoxBerry sicher aufbewahren und anschliessend bestätigen.' : 'Repository eingerichtet. Die Wiederherstellungsdatei muss noch heruntergeladen und sicher aufbewahrt werden.');
     status.setAttribute('aria-busy', repositoryLoading || repositoryWriting ? 'true' : 'false');
     byId('repository-status-refresh').disabled = repositoryLoading || repositoryWriting;
     [['repository-init-form', usable && !data.initialized], ['repository-key-export-form', usable && data.initialized], ['repository-confirm-key-form', usable && data.initialized && data.key_exported && !data.key_confirmed]].forEach(function (item) {
@@ -515,7 +562,7 @@
       // Never replace existing settings or a usable old fragment after a refresh error.
       if (action === 'backup-list' && !target.querySelector('form')) target.innerHTML = '<tr><td colspan="8">Backup-Liste konnte nicht geladen werden. Bitte später erneut versuchen.</td></tr>';
       else if (action === 'target-notice') {
-        var notice = el('section', 'Dateisystem-Prüfung momentan nicht erreichbar. Gespeicherte Einstellungen bleiben erhalten.', 'inline-notice warning');
+        var notice = el('section', 'Dateisystemprüfung momentan nicht verfügbar. Gespeicherte Einstellungen bleiben erhalten.', 'inline-notice warning');
         var retry = el('button', 'Erneut prüfen', 'target-notice-retry'); retry.type = 'button'; retry.dataset.role = 'none'; retry.dataset.targetNoticeRetry = '1';
         notice.append(retry); target.replaceChildren(notice);
       }
@@ -610,7 +657,7 @@
         error.message === 'invalid-stop-targets' ? 'Der Server hat keine gültige Diensteliste geliefert. Bitte Anmeldung prüfen und erneut laden.' :
         'Die Verbindung zum Laden der Dienste ist fehlgeschlagen.';
       if (!target.querySelector('[name="stop_targets_loaded"]')) { target.replaceChildren(); target.classList.remove('loading'); }
-      stopTargetsStatus(message + ' Gespeicherte und noch nicht gespeicherte Auswahlen werden nicht verworfen.', true, false);
+      stopTargetsStatus(message + ' Deine gespeicherte Auswahl und noch nicht gespeicherte Änderungen bleiben erhalten.', true, false);
     } finally {
       root.clearTimeout(timer); stopTargetsLoading = false; target.setAttribute('aria-busy', 'false');
     }
@@ -657,7 +704,7 @@
       target.append(el('h3', 'Vorschau des nächsten Backups'), el('p', 'Gespeicherter Stand: ' + backupModeLabel(data.backup_mode) + ' / ' + metadataLabel(data.metadata_mode)));
       if (data.preflight && data.preflight.status === 'error') target.append(el('p', 'Backup noch nicht möglich: Bitte die folgenden Prüfergebnisse beachten.'));
       renderPreflightChecks(target, data.preflight, false);
-      target.append(el('p', data.full_baseline_required ? 'Neue vollständige Basiskopie erforderlich. Der erste Lauf benötigt erneut Platz für alle ausgewählten Daten; erst danach können passende Snapshots Platz teilen.' : 'Inkrementelle Referenz: ' + (data.reference_id || 'keine')));
+      target.append(el('p', data.full_baseline_required ? 'Eine neue vollständige Basiskopie ist erforderlich. Dieser Lauf benötigt Platz für alle ausgewählten Daten. Erst danach können passende Sicherungsstände unveränderte Daten gemeinsam nutzen.' : 'Inkrementelle Referenz: ' + (data.reference_id || 'keine')));
       target.append(el('p', 'Verfügbar: ' + byteLabel(data.available_mb == null ? null : data.available_mb * 1048576) + ' · geschätzte Basiskopie: ' + byteLabel(data.baseline_estimate_mb == null ? null : data.baseline_estimate_mb * 1048576)));
       reportRows(target, ['Datenquelle', 'Im Backup', 'Grund'], (data.source_volumes || []).map(function (volume) { return [volume.path, volume.included ? 'Ja' : 'Nein', volume.reason]; }));
       var exclusions = el('details'), list = el('ul'); exclusions.append(el('summary', 'Wirksame Ausschlüsse')); (data.excludes || []).forEach(function (rule) { list.append(el('li', rule)); }); exclusions.append(list); target.append(exclusions);
@@ -666,7 +713,7 @@
       target.append(el('h3', 'Speicherbelegung'), el('p', 'Backups ohne doppelt gezählte Hardlinks: ' + byteLabel(data.backups_unique_allocated_bytes) + ' · Exporte: ' + byteLabel(data.exports_bytes) + ' · fehlgeschlagene Backups: ' + byteLabel(data.failed_bytes)));
       target.append(el('p', 'Logische Dateigrösse und belegter Speicher unterscheiden sich. Gemeinsam genutzte Dateien dürfen nicht pro Snapshot aufsummiert werden.'));
       target.append(el('p', 'Zusatzbedarf des nächsten Laufs: noch nicht sicher bestimmbar. Eine Schätzung für eine neue Basiskopie steht in der Sicherungsvorschau.'));
-      if (data.root_state) target.append(el('p', 'Auf dem LoxBerry-System: Logs ' + byteLabel(data.root_state.logs_bytes) + ' · Quarantäne ' + byteLabel(data.root_state.quarantine_bytes) + ' · Prüfsummen-Basen ' + byteLabel(data.root_state.integrity_bytes) + ' · freier Systemplatz ' + byteLabel(data.root_state.free_bytes)));
+      if (data.root_state) target.append(el('p', 'Auf dem LoxBerry-System: Protokolle ' + byteLabel(data.root_state.logs_bytes) + ' · Quarantäne ' + byteLabel(data.root_state.quarantine_bytes) + ' · gespeicherte Prüfsummen ' + byteLabel(data.root_state.integrity_bytes) + ' · freier Speicherplatz ' + byteLabel(data.root_state.free_bytes)));
       reportRows(target, ['Backup', 'Status', 'Logische Grösse', 'Belegte Blöcke', 'Geteilte Dateien'], (data.backups || []).map(function (item) { return [item.backup_id, item.status, byteLabel(item.logical_bytes), byteLabel(item.allocated_bytes), item.shared_file_count]; }));
     } else if (/^(maintenance-preview|maintenance-run|runtime-cleanup-preview|runtime-cleanup-run)$/.test(action)) {
       target.append(el('h3', data.applied ? 'Wartung abgeschlossen' : 'Löschvorschau – noch nichts gelöscht'));
@@ -681,7 +728,7 @@
       if (data.files) reportRows(target, ['Laufzeitdatei', 'Bereich', 'Grösse'], data.files.map(function (item) { return [item.name, item.directory, byteLabel(item.size_bytes)]; }));
     } else if (action === 'verification-report' || action === 'inspect-backup' || action === 'record-restore-test') {
       target.append(el('h3', action === 'record-restore-test' ? 'Persönlicher Restore-Test' : action === 'verification-report' ? 'Integritätsbericht' : 'Strukturprüfung'));
-      var statusLabels = { not_checked: 'Noch kein Inhaltsprüfbericht vorhanden. Dieser Bericht ist von den Hinweisen der Backup-Abschlussprüfung getrennt.', stale: 'Der gespeicherte Bericht ist nicht nachweislich dem aktuellen Manifeststand zugeordnet und bestätigt den aktuellen Backup-Inhalt nicht.', structure_verified: 'Die Repository-Struktur wurde geprüft, jedoch nicht der vollständige Inhalt.', baseline_created: 'Prüfsummen-Basis wurde neu erstellt. Das ist noch kein Vergleich mit einem früher bekannten Stand.', baseline_exists: 'Eine Prüfsummen-Basis ist vorhanden. Es wurde kein neuer Inhaltsvergleich durchgeführt.', verified: data.verification_scope === 'entire-shared-repository-data' ? 'Die Datenintegrität des gemeinsamen Repositorys wurde geprüft.' : 'Dateien stimmen mit der gespeicherten Prüfsummen-Basis überein.', changed: 'Änderungen zur Prüfsummen-Basis gefunden.', error: 'Prüfung konnte nicht vollständig durchgeführt werden.' };
+      var statusLabels = { not_checked: 'Noch kein Bericht der Dateiinhaltsprüfung vorhanden. Dieser Bericht ist von den Hinweisen der Backup-Abschlussprüfung getrennt.', stale: 'Der gespeicherte Bericht lässt sich dem aktuellen Backup-Stand nicht sicher zuordnen. Er bestätigt daher nicht dessen aktuellen Inhalt.', structure_verified: 'Die Repository-Struktur wurde geprüft, jedoch nicht der vollständige Inhalt.', baseline_created: 'Eine Prüfsummen-Basis wurde neu erstellt. Erst spätere Prüfungen vergleichen die Dateien mit diesem Stand. Dies bestätigt nicht rückwirkend die ursprüngliche Sicherung.', baseline_exists: 'Eine Prüfsummen-Basis ist vorhanden. Es wurde kein neuer Inhaltsvergleich durchgeführt.', verified: data.verification_scope === 'entire-shared-repository-data' ? 'Die Datenintegrität des gemeinsamen Repositorys wurde geprüft.' : 'Die Dateien stimmen mit der gespeicherten Prüfsummen-Basis überein.', changed: 'Abweichungen von der gespeicherten Prüfsummen-Basis gefunden. Bitte die Details prüfen.', error: 'Die Prüfung konnte nicht vollständig durchgeführt werden.' };
       if (action !== 'record-restore-test') target.append(el('p', statusLabels[data.status] || ('Status: ' + (data.status || 'siehe Prüfergebnis'))));
       if (data.message) target.append(el('p', String(data.message), data.status === 'error' ? 'notice error' : 'muted'));
       if (data.restore_test) {
@@ -724,6 +771,7 @@
     if (explicit) { userSelectedTask = true; setView('task-monitor', true, true); }
     if (task === currentTask) return;
     currentTask = task; finalTask = ''; followLog = true; byId('task-log').textContent = 'Log wird geladen...';
+    byId('integrity-progress-panel').hidden = true; byId('integrity-result').hidden = true;
     renderContainerIssues([]);
     syncActiveTaskLinks(app);
     var input = byId('stop-task-form').querySelector('[name="task"]'); input.value = task; pollTask();
@@ -735,7 +783,7 @@
       var data = await request('task-overview'), target = byId('overview-values'), details = byId('overview-detail-values');
       if (epoch !== overviewEpoch) return; // An acknowledgement supersedes older in-flight polls.
       var active = data.active_task && typeof data.active_task === 'object' ? data.active_task.task : data.active_task;
-      var failure = data.last_failure ? data.last_failure.task + ' · ' + data.last_failure.state : '';
+      var failure = data.last_failure ? data.last_failure.task + ' · ' + taskStateLabel(data.last_failure.state) : '';
       var failureIssues = containerIssueMessages(data.last_failure && data.last_failure.container_issues);
       if (failureIssues.length) failure += ' · ' + failureIssues.map(function (issue) { return issue.short; }).join('; ') + '. Details im Live-Status dieses Vorgangs.';
       if (data.last_failure && data.last_failure.phase === 'recovery_missing_containers') {
@@ -764,12 +812,50 @@
         ['Backup-Ziel', data.target && data.target.configured ? data.target.path : 'Noch nicht konfiguriert'],
         ['Vorgangsdatei', active || 'Keiner'], ['Letzter Fehler', failure || 'Keiner bekannt']]);
       var select = byId('task-history'), tasks = data.tasks || []; select.replaceChildren(el('option', 'Vorgang auswählen'));
-      select.firstChild.value = ''; tasks.forEach(function (item) { var option = el('option', item.task + ' · ' + (item.state || '')); option.value = item.task; select.append(option); });
+      select.firstChild.value = ''; tasks.forEach(function (item) { var option = el('option', item.task + ' · ' + taskStateLabel(item.state)); option.value = item.task; select.append(option); });
       if (active && !userSelectedTask && (!currentTask || currentTask === finalTask)) selectTask(active, false);
       if (currentTask && !tasks.some(function (item) { return item.task === currentTask; })) { var extra = el('option', currentTask); extra.value = currentTask; select.append(extra); }
       select.value = currentTask;
     } catch (error) { if (!byId('overview-values').querySelector('strong')) byId('overview-values').textContent = 'Übersicht momentan nicht erreichbar. Sie wird erneut geladen.'; }
     finally { overviewInFlight = false; if (overviewRefreshPending) { overviewRefreshPending = false; overview(); } }
+  }
+  function renderIntegrityStatus(task, state, phase, content, now) {
+    var panel = byId('integrity-progress-panel'), result = byId('integrity-result'), bar = byId('integrity-progress');
+    bar.removeAttribute('value'); bar.hidden = true;
+    if (!task.startsWith('verify-')) { panel.hidden = true; result.hidden = true; return; }
+    var outcome = integrityOutcome(state, phase);
+    if (outcome) {
+      panel.hidden = true;
+      result.className = 'notice integrity-result ' + outcome.tone;
+      if (byId('integrity-result-title').textContent !== outcome.title) byId('integrity-result-title').textContent = outcome.title;
+      if (byId('integrity-result-text').textContent !== outcome.text) byId('integrity-result-text').textContent = outcome.text;
+      result.hidden = false;
+      byId('task-state').textContent = outcome.title;
+      byId('task-state').className = 'task-state state-' + ({info:'info',ok:'finished',warning:'stale',error:'failed'}[outcome.tone]);
+      return;
+    }
+    result.hidden = true;
+    panel.hidden = false;
+    var progress = integrityProgress(content, now), detail = byId('integrity-progress-detail'), age = byId('integrity-progress-age');
+    byId('integrity-progress-title').textContent = progress ? ({structure:'Backup-Struktur prüfen',reading:'Dateiinhalte lesen und Prüfsummen berechnen',comparing:'Prüfsummen auswerten und Ergebnis speichern',repository:'Gemeinsames Repository prüfen'}[progress.phase]) : 'Integritätsprüfung läuft';
+    if (!progress) {
+      detail.textContent = 'Für diesen Lauf sind noch keine Fortschrittsdaten verfügbar. Es wird kein Prozentwert geschätzt.';
+      age.textContent = 'Der Vorgang kann auch ohne neue Protokollzeile weiterarbeiten.';
+      return;
+    }
+    var seconds = Math.max(0, Math.floor(now - progress.updated_at)), stale = seconds > 30;
+    bar.hidden = stale;
+    var counts = progress.files_checked.toLocaleString('de-CH') + ' Dateiinhalte vollständig gelesen · ' + byteLabel(progress.bytes_read) + ' gelesen';
+    if (progress.phase === 'reading' && progress.bytes_total > 0) {
+      var percent = Math.min(100, Math.floor(progress.bytes_read / progress.bytes_total * 100));
+      bar.value = percent;
+      detail.textContent = percent + ' % der Archivdatei gelesen (' + byteLabel(progress.bytes_read) + ' von ' + byteLabel(progress.bytes_total) + '). Der Prüfabschluss folgt danach.';
+    } else if (progress.phase === 'reading' || progress.phase === 'comparing') {
+      detail.textContent = counts + (progress.phase === 'reading' ? '. Gesamtumfang nicht vorab ermittelt; kein Prozentwert.' : '. Das Ergebnis steht erst nach Abschluss fest.');
+    } else {
+      detail.textContent = progress.phase === 'repository' ? 'Diese Prüfung liefert keine laufenden Bytezähler. Es wird kein Prozentwert geschätzt.' : 'Manifest, Sicherungsformat und enthaltene Dateien werden kontrolliert. Danach folgt die Inhaltsprüfung.';
+    }
+    age.textContent = stale ? 'Seit ' + seconds + ' Sekunden keine neue Fortschrittsmeldung. Das kann bei langen Lese- oder Prüfschritten vorkommen; eine fortlaufende Verarbeitung ist damit nicht bestätigt.' : 'Letzte Fortschrittsmeldung vor ' + seconds + ' Sekunden. Die Anzeige basiert auf tatsächlichen Arbeitsschritten.';
   }
   async function pollTask() {
     if (!currentTask || taskInFlight) return; var task = currentTask; taskInFlight = true;
@@ -777,10 +863,11 @@
       var data = await request('task-status', { task: task }); if (task !== currentTask) return;
       var state = data.state || 'running', terminal = /^(finished|failed|cleanup_failed|stopped|interrupted|error)$/.test(state);
       byId('task-state').className = 'task-state state-' + state;
-      byId('task-state').textContent = taskName(task) + ' ' + ({ running: 'läuft', starting: 'startet', queued: 'wartet', finished: 'abgeschlossen', failed: 'fehlgeschlagen', cleanup_failed: 'fehlgeschlagen; Wiederanlauf unvollständig', stopped: 'gestoppt', interrupted: 'unterbrochen', stale: 'ohne neue Ausgabe', error: 'Status nicht verfügbar' }[state] || state);
+      byId('task-state').textContent = taskName(task) + ' ' + taskStateLabel(state);
       byId('task-heartbeat').textContent = (data.phase ? 'Phase: ' + phaseLabel(data.phase) + '. ' : '') + (terminal ? 'Die Eingaben auf dieser Seite bleiben erhalten.' : 'Letzte Log-Aktualisierung vor ' + Math.max(0, Number(data.now || 0) - Number(data.mtime || 0)) + ' Sekunden.');
       renderContainerIssues(data.container_issues);
       var content = ''; try { content = new TextDecoder().decode(Uint8Array.from(root.atob(data.content_b64 || ''), function (char) { return char.charCodeAt(0); })); } catch (ignore) { content = data.content || ''; }
+      renderIntegrityStatus(task, state, data.phase || '', content, Number(data.now || 0));
       var log = byId('task-log'), left = log.scrollLeft, top = log.scrollTop, atEnd = followLog && logViewport(log.scrollTop, log.clientHeight, log.scrollHeight);
       var normalized = normalizeLogForDisplay(content) || data.error || 'Noch keine Logausgabe vorhanden.';
       if (log.textContent !== normalized) log.textContent = normalized;
@@ -789,7 +876,7 @@
       byId('stop-task-form').hidden = terminal || task.indexOf('backup-') !== 0;
       byId('stop-task-form').querySelector('[name="task"]').value = task;
       if (terminal && finalTask !== task) { finalTask = task; fragment('backup-list', byId('backup-list-body')); overview(); }
-    } catch (error) { byId('task-heartbeat').textContent = 'Status momentan nicht erreichbar; der Vorgang kann weiterlaufen. Automatischer neuer Versuch folgt.'; }
+    } catch (error) { if (task !== currentTask) return; byId('task-heartbeat').textContent = 'Status momentan nicht erreichbar; der Vorgang kann weiterlaufen. Automatischer neuer Versuch folgt.'; byId('integrity-progress').hidden = true; }
     finally { taskInFlight = false; }
   }
   function setBusy(form, busy) {
@@ -806,7 +893,7 @@
     if (action === 'maintenance-preview' && !requireSaved()) return false;
     if (action === 'save-config') { var error = validateSettings(states(), repositoryForSettings()); if (error) { feedback(error, 'warning'); return false; } }
     if (action === 'import-config' && dirty() && !root.confirm('Die importierten Einstellungen ersetzen den gespeicherten Stand und deine ungespeicherten Eingaben. Trotzdem importieren?')) return false;
-    var confirmations = { 'delete-backup': 'Dieses Backup dauerhaft löschen? Geschützte und die letzte geeignete Sicherung bleiben gesperrt.', 'delete-export': 'Nur dieses Exportarchiv löschen? Der Backup-Snapshot bleibt erhalten.', 'restore-backup': 'Restore wirklich starten? Die Ziel-Systemdateien werden überschrieben. Ausschlüsse und Volume-Zuordnung in der Vorschau vorher prüfen.', 'stop-backup': 'Backup stoppen? Bereits gestoppte Dienste und Container werden anhand des Wiederanlauf-Journals neu gestartet.', 'maintenance-run': 'Genau die angezeigte Löschvorschau ausführen? Diese Dateien werden dauerhaft entfernt.' };
+    var confirmations = { 'delete-backup': 'Dieses Backup dauerhaft löschen? Geschützte Backups und die letzte geeignete Sicherung können nicht gelöscht werden.', 'delete-export': 'Nur dieses Exportarchiv löschen? Das eigentliche Backup bleibt erhalten.', 'restore-backup': 'Restore wirklich starten? Die Systemdateien am Ziel werden überschrieben. Ausschlüsse und Volume-Zuordnung vorher in der Vorschau prüfen.', 'stop-backup': 'Backup stoppen? HostBackup versucht anschliessend, die für dieses Backup gestoppten Dienste und Container anhand des Wiederanlauf-Journals wieder zu starten.', 'maintenance-run': 'Genau die angezeigte Löschvorschau ausführen? Diese Dateien werden dauerhaft entfernt.' };
     if (action === 'runtime-cleanup-run') confirmations[action] = 'Die angezeigten alten Log- und Quarantänedateien endgültig löschen? Offene Wiederanlauf-Journale bleiben erhalten.';
     if (action === 'recover-services') confirmations[action] = 'Die im offenen Wiederanlauf-Journal vermerkten Dienste jetzt erneut starten?';
     if (confirmations[action] && !root.confirm(confirmations[action])) return false;

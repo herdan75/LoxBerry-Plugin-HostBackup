@@ -1161,6 +1161,28 @@ keine Protokolle und erklärt keinen fehlgeschlagenen Vorgang für erfolgreich.
 Ein neuer Fehler erscheint wieder; offene Dienst-Wiederanläufe bleiben unabhängig
 davon sichtbar und müssen weiterhin geklärt werden.
 
+Im unveröffentlichten Entwicklungsstand erscheinen Aktionsmeldungen als Klartext
+statt interner Kennungen wie `task_started`. Die Integritätsprüfung zeigt direkt
+im **Live-Status** ihre Prüfphase sowie tatsächlich gelesene Bytes und vollständig
+gehashte Dateiinhalte. Mehrere Hardlinks auf denselben Inhalt werden dabei nur
+einmal gelesen. Bei portablen Vollarchiven ist ein Prozentwert für das Lesen der
+Archivdatei möglich; er bestätigt noch keinen erfolgreichen Prüfabschluss.
+Für Dateibäume und gemeinsame Repositorys wird keine Gesamtgrösse erfunden.
+Struktur- und Repository-Prüfungen liefern nicht in jedem Schritt laufende Zähler.
+Bleiben Messwerte länger aus, weist die Anzeige darauf hin und bewegt den Balken
+nicht künstlich weiter. Schliessen der Anzeige beendet keine Prüfung.
+
+Nach Abschluss steht das Ergebnis oberhalb des technischen Protokolls:
+
+- **Prüfsummen erfolgreich erstellt – Vergleichsbasis gespeichert:** erster Lauf
+  ohne frühere Prüfbasis; kein rückwirkender Nachweis der ursprünglichen Sicherung.
+- **Integritätsprüfung bestanden:** der Vergleich bzw. die Repository-Prüfung
+  war erfolgreich. Kein Ersatz für einen Wiederherstellungstest.
+- **Abweichungen von der Vergleichsbasis gefunden:** Details im Prüfbericht
+  prüfen; die Vergleichsbasis bleibt unverändert.
+- **Integritätsprüfung nicht erfolgreich abgeschlossen:** Fehler im Protokoll
+  prüfen; ein älterer Prüfbericht bestätigt diesen fehlgeschlagenen Lauf nicht.
+
 **Ab 1.2.2-beta:** Geladene Prüfergebnisse, Aktionsmeldungen,
 Restore-Vorschauen und der Live-Status lassen sich vollständig schliessen und
 bei Bedarf wieder anzeigen. Automatische Aktualisierungen öffnen bewusst

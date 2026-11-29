@@ -68,6 +68,16 @@ print "Actual CGI repository guard cases passed\n";
 if(process.platform==='win32')execFileSync('C:/Program Files/Git/bin/bash.exe',['-s'],{cwd:repo,input:`perl -e ${quote(repositoryGuardProgram)}\n`,encoding:'utf8'});
 else execFileSync('perl',['-e',repositoryGuardProgram],{cwd:repo,encoding:'utf8'});
 const failureHandler=cgiSource.match(/^if \(\$action eq 'acknowledge-failure'\) \{[\s\S]*?^\}/m)[0];
+// Use the actual Perl JSON encoding boundary for the browser notice. A correct
+// JavaScript mock string alone concealed the former double-encoded umlauts.
+const noticeEncodingProgram='use strict; use warnings; use Encode qw(encode decode); use JSON::PP;\n'+
+  ['json_text_value','json_bytes'].map(name=>cgiSource.match(new RegExp('^sub '+name+' \\{[\\s\\S]*?^\\}','m'))[0]).join('\n')+
+  '\nprint json_bytes({message => '+failureHandler.match(/message => ('[^']*')/)[1]+'});\n';
+const encodedNotice=process.platform==='win32'
+  ?execFileSync('C:/Program Files/Git/bin/bash.exe',['-s'],{cwd:repo,input:`perl -e ${quote(noticeEncodingProgram)}\n`,encoding:'utf8'})
+  :execFileSync('perl',['-e',noticeEncodingProgram],{cwd:repo,encoding:'utf8'});
+const acknowledgementMessage=JSON.parse(encodedNotice).message;
+assert.equal(acknowledgementMessage,'Hinweis zurückgesetzt. Die Fehlerursache wird dadurch nicht behoben. Protokolle, Prüfergebnisse und ausstehende Neustarts von Diensten bleiben erhalten.');
 const failureGuardProgram='use strict; use warnings; use JSON::PP;\n'+String.raw`
 { package FailureRequest; sub request_method { $_[0]->{method} } sub param { $_[0]->{$_[1]} || '' } }
 my ($action,$q,$ajax_request,$csrf_valid,$backend_status,@calls,$response);
@@ -200,6 +210,8 @@ let failureNoticeVersion=1,acknowledgedFailureToken=null,failFailureAck=false,ov
 const failurePosts=[];
 let panelFlowFixture=false,reportDelay=0,failPanelReport=false;
 let containerIssueFixture=false;
+let integrityFixture=null;
+const integrityTask='verify-progress-fixture.log';
 const cleanContainerTask='backup-clean-fixture.log';
 const containerIssueData=[
   {id:'a'.repeat(64),name:'loxpanel',state:'running',stage:'after_copy'},
@@ -269,7 +281,7 @@ const server=http.createServer(async(req,res)=>{
         if(failFailureAck)return json(res,{ok:false,error:'Bestätigung konnte nicht gespeichert werden.'},500);
         if(requested!==String(failureNoticeVersion).padStart(64,'0'))return json(res,{ok:false,error:'Der Fehlerhinweis hat sich geändert. Bitte die aktuelle Meldung prüfen.'},409);
         acknowledgedFailureToken=requested;
-        return json(res,{ok:true,failure_token:requested,message:'Hinweis zurückgesetzt. Es wurde nichts repariert oder gelöscht; Protokolle, Prüfergebnisse und offene Dienst-Wiederanläufe bleiben erhalten.'});
+        return json(res,{ok:true,failure_token:requested,message:acknowledgementMessage});
       }
       if(actionWiring){
         assert.ok(['backup','start-export','import','restore-backup','restore-files','verify-backup','stop-backup','recover-services','protect-backup','delete-backup','delete-export','maintenance-preview','maintenance-run','runtime-cleanup-run','import-config'].includes(action),'Unexpected fixture write action '+action);
@@ -323,6 +335,13 @@ const server=http.createServer(async(req,res)=>{
     if(['backup-preview','storage-info','runtime-cleanup-preview','diagnostics','inspect-backup','verification-report','recovery-sheet'].includes(action)){reportRequests++;if(reportDelay)await new Promise(resolve=>setTimeout(resolve,reportDelay));}
     if(action==='task-status'){
       statusCount++;
+      if(integrityFixture) {
+        const requested=url.searchParams.get('task');
+        const reply=requested===integrityTask?structuredClone(integrityFixture):{state:'finished',phase:'complete',now:100,mtime:100,content_b64:''};
+        if(reply.delay)await new Promise(resolve=>setTimeout(resolve,reply.delay));
+        if(reply.httpError)return json(res,{error:'Fixture status unavailable'},500);
+        return json(res,reply);
+      }
       if(containerIssueFixture){const failed=url.searchParams.get('task')===task;return json(res,{state:failed?'failed':'finished',phase:failed?'copying':'complete',now:100,mtime:99,container_issues:failed?containerIssueData:[],content_b64:Buffer.from(longLog()).toString('base64')});}
       return json(res,{state:taskFinished?'finished':'running',phase:taskFinished?'complete':taskPhase,now:100,mtime:99,content_b64:Buffer.from(longLog()).toString('base64')});
     }
@@ -397,6 +416,72 @@ async function configurationControls(page) {
   try { await page.locator('#stop-targets-list [name="stop_targets_loaded"]').waitFor({state:'attached'}); }
   catch (error) { throw new Error(error.message+'; stop-target state: '+JSON.stringify(await page.evaluate(()=>({status:document.querySelector('#stop-targets-status')?.textContent,list:document.querySelector('#stop-targets-list')?.innerHTML,saved:document.querySelector('#hostbackup-app')?.dataset.draftStops})))); }
   return page.evaluate(()=>Array.from(document.getElementById('settings-save-form').elements).filter(node=>node.name&&node.name!=='csrf_token').map(node=>[node.name,node.value,node.checked||false]));
+}
+async function checkIntegrityProgress(browser,base) {
+  const previousFinished=taskFinished;taskFinished=false;
+  const record=(fields={})=>'HOSTBACKUP_PROGRESS '+JSON.stringify({schema_version:1,kind:'integrity',phase:'reading',updated_at:100,entries_checked:3,files_checked:2,bytes_read:50,bytes_total:100,...fields});
+  const set=(fields={},progress={})=>{integrityFixture={state:'running',phase:'verifying',now:100,mtime:100,content_b64:Buffer.from(record(progress)).toString('base64'),...fields};};
+  try {
+    for(const [view,width,height] of [['desktop',1440,1100],['mobile',390,844]]) {
+      set();
+      const page=await browser.newPage({viewport:{width,height}});page.on('pageerror',error=>errors.push(error.message));
+      const refresh=async()=>{await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));};
+      try {
+        await page.goto(base);await configurationControls(page);
+        await page.locator('#task-history').evaluate((node,id)=>{node.add(new Option(id,id));node.value=id;node.dispatchEvent(new Event('change',{bubbles:true}));},integrityTask);
+        await page.waitForFunction(()=>document.getElementById('integrity-progress').getAttribute('value')==='50');
+        const panel=page.locator('#integrity-progress-panel'),bar=page.locator('#integrity-progress'),result=page.locator('#integrity-result');
+        assert.equal(await panel.evaluate(node=>!!node.closest('#task-monitor-content')),true);
+        assert.match(await panel.innerText(),/50 % der Archivdatei gelesen/);
+        assert.equal(await result.isVisible(),false);
+        await page.locator('[name="backup_root"]').fill('/draft/keep-progress');
+        const postsBefore=postCount;
+        await page.locator('#task-monitor-toggle').click();await refresh();
+        assert.equal(await page.locator('#task-monitor-content').isVisible(),false,'Polling never reopens a closed live status');
+        await page.locator('#task-monitor-toggle').click();
+        await panel.screenshot({path:path.join(temp,'integrity-progress-'+view+'.png')});
+        assert.ok((await panel.boundingBox()).width<=width,'Progress fits the mobile viewport');
+        set({}, {bytes_total:null,bytes_read:150,entries_checked:4,files_checked:3});await refresh();
+        await page.waitForFunction(()=>document.getElementById('integrity-progress-detail').textContent.includes('3 Dateiinhalte'));
+        assert.equal(await bar.getAttribute('value'),null,'Unknown total never invents a percentage');
+        set({now:180}, {bytes_total:null});await refresh();
+        await page.waitForFunction(()=>document.getElementById('integrity-progress-age').textContent.includes('80 Sekunden'));
+        assert.equal(await bar.isVisible(),false,'Stale readings do not keep an activity animation running');
+        set({}, {phase:'comparing',bytes_read:100});await refresh();
+        await page.waitForFunction(()=>document.getElementById('integrity-progress-title').textContent.includes('auswerten'));
+        assert.equal(await bar.getAttribute('value'),null,'All bytes read is not successful verification');
+        for(const [state,phase,title,tone] of [
+          ['finished','baseline_created','Vergleichsbasis gespeichert','info'],
+          ['finished','verified','Integritätsprüfung bestanden','ok'],
+          ['failed','changed','Abweichungen von der Vergleichsbasis','warning'],
+          ['failed','failed','nicht erfolgreich abgeschlossen','error']
+        ]) {
+          set({state,phase});await refresh();
+          await page.waitForFunction(value=>document.getElementById('integrity-result-title').textContent.includes(value),title);
+          assert.equal(await panel.isVisible(),false);assert.equal(await result.isVisible(),true);
+          assert.ok((await result.getAttribute('class')).split(' ').includes(tone));
+          if(phase==='baseline_created') {
+            assert.doesNotMatch(await result.innerText(),/Prüfung bestanden/);
+            await result.evaluate(node=>node.scrollIntoView({block:'start'}));
+            await result.screenshot({path:path.join(temp,'integrity-baseline-'+view+'.png')});
+          }
+        }
+        set({content_b64:Buffer.from('old worker without progress records').toString('base64')});await refresh();
+        await page.waitForFunction(()=>document.getElementById('integrity-progress-detail').textContent.includes('noch keine Fortschrittsdaten'));
+        assert.equal(await result.isVisible(),false);assert.equal(await bar.isVisible(),false);
+        set({delay:500,httpError:true});
+        const pending=page.waitForRequest(request=>request.url().includes('action=task-status')&&request.url().includes(integrityTask));
+        await refresh();await pending;
+        await page.locator('#task-history').selectOption(task);await page.waitForTimeout(650);await refresh();
+        await page.waitForFunction(()=>document.getElementById('task-state').textContent.includes('Backup abgeschlossen'));
+        assert.equal(await panel.isVisible(),false);assert.equal(await result.isVisible(),false);
+        assert.doesNotMatch(await page.locator('#task-heartbeat').innerText(),/momentan nicht erreichbar/,'Old request failure cannot overwrite selected task');
+        assert.equal(await page.locator('[name="backup_root"]').inputValue(),'/draft/keep-progress');
+        assert.equal(postCount,postsBefore,'Status inspection never submits actions');
+        receipts.push(view+': live-status integrity progress uses real counters/exact archive percentages only, handles stale/unknown readings and task switches, distinguishes baseline/success/changes/failure, remains closable and preserves drafts');
+      } finally {await page.close();}
+    }
+  } finally {integrityFixture=null;taskFinished=previousFinished;}
 }
 async function checkDockerPreflight(browser,base) {
   const previousFinished=taskFinished;taskFinished=true;
@@ -534,7 +619,7 @@ async function checkFailureAcknowledgement(browser,base) {
         assert.equal(await page.locator('#overview-details').evaluate(node=>node.open),false);
         await page.locator('[name="backup_root"]').fill('/fixture/unsaved-notice-draft');
         await visible(page,'#settings-change-popup');
-        assert.match(await form.innerText(),/nichts repariert oder gelöscht.*Protokolle.*Prüfergebnisse.*Wiederanläufe/s);
+        assert.match(await form.innerText(),/Fehlerursache wird dadurch nicht behoben.*Protokolle.*Prüfergebnisse.*Neustarts/s);
         const bounds=await form.evaluate(node=>({right:node.getBoundingClientRect().right,overflow:node.scrollWidth-node.clientWidth}));
         assert.ok(bounds.right<=width+1&&bounds.overflow<=1,view+' notice controls remain within viewport '+JSON.stringify(bounds));
         await form.screenshot({path:path.join(temp,'failure-acknowledgement-'+view+'.png')});
@@ -1212,12 +1297,13 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     const base='http://127.0.0.1:'+server.address().port+'/';
     const launch={headless:true};if(process.env.HOSTBACKUP_BROWSER_EXECUTABLE)launch.executablePath=process.env.HOSTBACKUP_BROWSER_EXECUTABLE;
     browser=await chromium.launch(launch);
-    if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
+    if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','integrity-progress'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
       if(process.env.HOSTBACKUP_BROWSER_FOCUS==='actions'){await checkActionWiring(browser,base);const afterImport=await browser.newPage();await afterImport.close();}
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='stops')await checkStopTargets(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='runtime')await checkRuntimeLogs(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='container-issues')await checkContainerIssues(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='failure-acknowledgement')await checkFailureAcknowledgement(browser,base);
+      else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='integrity-progress')await checkIntegrityProgress(browser,base);
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='watchdog')await checkWatchdogPreflight(browser,base);
       else await checkResultPanels(browser,base);
       assert.deepEqual(errors,[]);
@@ -1681,6 +1767,7 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     await checkRuntimeLogs(browser,base);
     await checkContainerIssues(browser,base);
     await checkFailureAcknowledgement(browser,base);
+    await checkIntegrityProgress(browser,base);
     await checkWatchdogPreflight(browser,base);
     await checkDockerPreflight(browser,base);
     assert.deepEqual(errors,[]);
