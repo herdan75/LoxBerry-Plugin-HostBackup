@@ -3,18 +3,34 @@
 Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei
 dokumentiert.
 
-Aktuelle Vorabversion: 1.2.6-beta (29.11.2026). Die stabile Version bleibt
-1.2.5 (14.11.2026). Frühere Versionen bleiben als historische Einträge erhalten.
+Aktuelle stabile Version: 1.2.6 (10.12.2026).
+Frühere Versionen bleiben als historische Einträge erhalten.
 Die LoxBerry-Pluginseite wird separat gepflegt.
 Restore-Funktionen sollten weiterhin zuerst in einer Test- oder Rescue-Umgebung
 validiert werden.
 
+## [1.2.6] - 2026-12-10
+
+- Stabile Freigabe der veröffentlichten `1.2.6-beta` vom 29.11.2026 ohne
+  Änderungen an der Programmlogik. Beide Pakete melden intern `1.2.6`.
+  Wer diese Beta bereits installiert hat, benötigt kein erneutes Funktionsupdate.
+- Gegenüber 1.2.5: Live-Fortschritt bei Backups und Integritätsprüfungen ohne
+  zusätzlichen Scan, verständlichere Prüfergebnisse und direkter Zugriff auf
+  den Prüfbericht. Beim Löschen eines Berichts bleiben Sicherung und Prüfbasis
+  erhalten. Die lesende Prüfung unterstützt zulässige Linux-Spezialdateien.
+- Verbesserte Navigation, korrigierte Monatsendplanung und eine an Backup,
+  Ziel und Volume-Zuordnung gebundene Restore-Vorschau. Die Einzelheiten
+  stehen im folgenden Beta-Eintrag.
+- Stabiler Tag `v1.2.6`, Paket `LoxBerryHostBackup_1.2.6.zip`. Nach Prüfung
+  des öffentlichen Downloads erhalten beide Updatekanäle dasselbe stabile
+  Paket. [Release Notes und Prüfnachweise](docs/RELEASE-1.2.6.md).
+
 ## [1.2.6-beta] - 2026-11-29
 
 - Interne Pluginversion `1.2.6`, Tag `v1.2.6-beta`, Paket
-  `LoxBerryHostBackup_1.2.6.zip`. Nur der Vorabkanal ist für die Umstellung
-  nach Prüfung des öffentlichen Downloads vorgesehen; der reguläre Kanal bleibt
-  unverändert bei 1.2.5. [Release Notes](docs/RELEASE-1.2.6-beta.md).
+  `LoxBerryHostBackup_1.2.6.zip`. Nach Prüfung des öffentlichen Downloads
+  wurde nur der Vorabkanal umgestellt; der reguläre Kanal blieb bei 1.2.5.
+  [Release Notes](docs/RELEASE-1.2.6-beta.md).
 
 - Live-Status für Vollbackups und inkrementelle Sicherungen: Dezenter
   Aktivitätspunkt bei neuer Rückmeldung; ein Balken erscheint nur für einen

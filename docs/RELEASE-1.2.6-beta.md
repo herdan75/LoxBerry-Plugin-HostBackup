@@ -1,6 +1,6 @@
 # LoxBerry Host Backup 1.2.6-beta · 29.11.2026
 
-**Vorabversion für den LoxBerry-Vorabkanal. Das stabile Release bleibt 1.2.5.**
+**Historische Vorabversion.** Seit dem 10.12.2026 ist dieser Programmstand als [stabiles Release 1.2.6](RELEASE-1.2.6.md) verfügbar. Die folgenden Angaben beziehen sich auf den Stand vom 29.11.2026.
 
 - **Live-Status für Vollbackups und inkrementelle Backups:** Ein dezenter Punkt zeigt neue Aktivität. Ein Balken erscheint, wenn der Umfang des aktuellen Arbeitsschritts feststeht. Es gibt keinen zusätzlichen Scan. 100 % eines Schritts ist noch kein abgeschlossenes Backup.
 - **Integritätsprüfung:** Die Oberfläche unterscheidet zwischen neu gespeicherter Prüfbasis, bestandenem Vergleich, Abweichungen und Fehlern. Bei der lesenden Prüfung vorhandener Linux-Sicherungen führen zulässige Spezialdateien nicht mehr pauschal zu einem Importfehler. Das ist kein Wiederherstellungstest.
