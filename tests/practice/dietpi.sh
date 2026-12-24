@@ -131,8 +131,11 @@ wait_ready() {
     local stage=$1 max=$2 msg result previous="" stalled=0
     for (( n=1; n<=max; n++ )); do
         running || { echo 'DietPi QEMU stopped'; return 1; }
+        # Compare contents directly. Quiet cmp may short-circuit on the
+        # zero stat size of a procfs file even for identical boot IDs.
         if result=$(client "test ! -f /lab/install.failed && test ! -f /tmp/.dietpi-login_firstrun_setup_err || { echo failed; exit 0; }
-                test -s /lab/$stage && ! cmp -s /lab/$stage /proc/sys/kernel/random/boot_id && echo ready" 2>/dev/null); then
+                test -s /lab/$stage && boot=\$(cat /proc/sys/kernel/random/boot_id) &&
+                test -n \"\$boot\" && previous=\$(cat /lab/$stage) && test -n \"\$previous\" && test \"\$boot\" != \"\$previous\" && echo ready" 2>/dev/null); then
             [[ $result != *failed* ]] || return 1
             if [[ $result == *ready* ]]; then return 0; fi
         fi
@@ -155,8 +158,10 @@ diagnose() {
     set +e
     tail -c 26000 "$vm/serial.log" | tr '\r' '\n' | grep -Eai 'failed|error|kernel panic|unable|timeout|not found|dietpi-.*service' | grep -Eiv 'password|secret|token|key|pin=' | tail -25
     client 'cat /boot/dietpi/.install_stage; systemctl --failed --no-pager
+        ls /lab/{first-run,installed,install.failed} 2>/dev/null || :
         systemctl show hb-install -p ActiveState -p Result -p ExecMainStatus
         ps -eo pid,ppid,etime,stat,wchan:20,comm --forest | grep -Ei "install|apt|dpkg|curl|wget|debian|gpg|whiptail|dietpi|bash|sleep|debconf|perl|python|node|yarn|systemctl" | tail -42
+        grep -E "WE ARE DONE|Installing [0-9]+ packages|Successfully installed all queued packages" /lab/install.log | tail -4
         tail -c 4000 /lab/install.log | tr "\r" "\n" | grep -Eiv "passw|secret|token|key|pin=|://.*@|credential" | cut -c1-180 | tail -24
         grep -aihE "failed|error|^E:|^W:|unable|not found|fatal" /lab/install.log /var/lib/dietpi/logs/dietpi-firstrun-setup.log 2>/dev/null | grep -Eiv "password|secret|token|key|pin=|://.*@" | cut -c1-180 | tail -30'
     # If setup failed before OpenSSH started, read only the failed VM's
