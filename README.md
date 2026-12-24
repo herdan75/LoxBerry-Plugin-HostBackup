@@ -2,7 +2,7 @@
 
 **Stabile Version: 1.2.6 vom 10.12.2026.**
 
-**Nur zum manuellen Test, kein automatisches Update** · [1.2.7-beta vom 24.12.2026](docs/RELEASE-1.2.7-beta.md)
+**Automatisches Update bei aktiviertem Pre-Release-Kanal** · [1.2.7-beta vom 24.12.2026](docs/RELEASE-1.2.7-beta.md)
 
 Dateibasiertes Host-Backup und Restore für LoxBerry, Docker und Linux-Dienste:
 lokale und portable NAS-Sicherungen, Vollbackups, platzsparende Sicherungsstände,
@@ -23,9 +23,10 @@ lässt sich jetzt ein- und ausschalten. Eine bereits gespeicherte Auswahl
 bleibt beim Update erhalten.
 
 Die erste und die aktualisierte Beta zeigen beide die Version `1.2.7` an.
-Für den manuellen Test das aktuelle ZIP von der
+Wer die erste Beta installiert hat, erhält bei gleicher Versionsnummer kein
+automatisches Update. In diesem Fall das aktuelle ZIP von der
 [GitHub-Release-Seite](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta)
-verwenden und die dort angegebene SHA-256-Prüfsumme vergleichen.
+anhand der SHA-256-Prüfsumme prüfen und über die bestehende Installation einspielen.
 [Prüfumfang und bekannte Einschränkungen](docs/DEVELOP-1.2.7-VALIDATION.md)
 
 ## Neu in 1.2.7-beta
@@ -435,7 +436,8 @@ Prüfsumme, Testumfang und getrennten Feed-Nachweis nennen die
 
 1. In der LoxBerry-Pluginverwaltung nach Updates suchen oder das unten verlinkte
    Plugin-ZIP unter **Plugins > Plugin installieren** hochladen.
-   Für **1.2.6** müssen Vorabversionen nicht zugelassen sein.
+   Der reguläre Kanal liefert **1.2.6**. Wer **1.2.7-beta** automatisch
+   erhalten möchte, aktiviert für Host Backup die Updates mit Vorabversionen.
 2. Nach der Installation die Plugin-Oberfläche öffnen und bei Neuinstallationen
    die Root-Freigabe bewusst bestätigen.
 3. Backup-Ziel auf einem separaten Datenträger, Sicherungsverfahren, Quellen,
@@ -1705,11 +1707,11 @@ Branch-Zuordnung für 1.2.7-beta
 - `main/release.cfg`: regulärer Updatekanal
 - `develop/prerelease.cfg`: Vorabkanal
 
-Beide Updatekanäle bieten 1.2.6 an. Das Paket 1.2.7-beta steht
-ausschliesslich zum manuellen Test bereit.
+Der reguläre Kanal bietet 1.2.6 an. Der Vorabkanal bietet 1.2.7-beta an.
 Bereits installierte Versionen werden nicht automatisch zurückgesetzt.
 Die in `plugin.cfg` hinterlegten Kanaladressen und frühere Release-Pakete
-bleiben unverändert. Die Wiki-/Pluginseite wird separat gepflegt.
+bleiben unverändert. Die [Pluginseite](https://wiki.loxberry.de/plugins/host-backup/start)
+wird separat gepflegt.
 
 Paket lokal bauen:
 

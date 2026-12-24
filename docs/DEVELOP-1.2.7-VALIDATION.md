@@ -1,7 +1,8 @@
 # Host Backup 1.2.7 im Test
 
-**Stand 24.12.2026, keine Freigabe für automatische Updates.** Die beiden
-LoxBerry-Kanäle verweisen auf 1.2.6. Die
+**Stand 24.12.2026** · Stable 1.2.6 · Pre-Release 1.2.7-beta
+
+Die
 [aktualisierte Beta](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta)
 enthält die Korrekturen des getesteten Programmstands `1311e22`.
 Das Installationspaket und die erste Beta haben die interne Version `1.2.7`.
@@ -10,7 +11,12 @@ Die erste Beta (`8204786`) dient nur als Vergleich für die Regressionstests.
 Die Tests laden dafür die ursprüngliche GitHub-Datei mit der ID `933022616`
 und prüfen die SHA-256-Summe
 `f1dbaedd17c861628660f7f0db061423979975089dbe8f17f979e623da684276`.
-Die Prüfsumme des aktuellen Installationspakets steht auf der Release-Seite.
+Das [geprüfte Installationspaket](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.7-beta/LoxBerryHostBackup_1.2.7.zip)
+hat die SHA-256-Summe
+`fa896b81c0eba5da91f7ccfe4825437ecfa5fabe98c15149389f4868b68a7dba`.
+[Systemtests](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/51564453484)
+und [Update über die erste Beta](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/51567785684)
+wurden vor der Umschaltung erfolgreich abgeschlossen.
 
 ## In der aktualisierten Beta behobene Fehler der ersten Beta
 

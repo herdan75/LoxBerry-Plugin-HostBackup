@@ -15,18 +15,24 @@ erreichbar war.
 - Ein individuelles Importlimit bleibt beim Speichern erhalten.
 - Die Zielauswahl blendet verdeckte Freigaben aus.
 
-Die interne Versionsnummer bleibt `1.2.7`. Wer die erste Beta verwendet,
-kann die Pakete anhand der SHA-256-Prüfsumme auf der
-[Release-Seite](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta)
-unterscheiden. Ausschliesslich `LoxBerryHostBackup_1.2.7.zip` installieren.
-Die Datei mit der Endung `.fixture` enthält die erste Beta für Regressionstests.
+## Update über die erste 1.2.7-beta
+
+Beide Betas melden intern `1.2.7`. Die erste Beta erhält deshalb kein
+automatisches Update auf die korrigierte Fassung. In diesem Fall das
+[aktualisierte ZIP](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.7-beta/LoxBerryHostBackup_1.2.7.zip)
+manuell über die bestehende Installation einspielen. Das ZIP nicht entpacken.
+Die Datei mit der Endung `.fixture` ist ausschliesslich für Regressionstests bestimmt.
+
+SHA-256 des aktuellen ZIPs
+
+`fa896b81c0eba5da91f7ccfe4825437ecfa5fabe98c15149389f4868b68a7dba`
 
 ## Update von 1.2.6
 
 1. Laufende Aufgaben abschliessen lassen und die Einstellungen exportieren.
-   Das Update über die bestehende Installation ausführen. Die vorhandenen
-   Sicherungen und die Markerdatei am Ziel beibehalten.
-2. Bei erreichbarer Freigabe **Nächstes Backup prüfen** wählen. Erneutes
+   Für Host Backup in der Pluginverwaltung automatische Updates inklusive
+   Vorabversionen wählen. Vorhandene Sicherungen und Markerdatei beibehalten.
+2. Nach dem Update bei erreichbarer Freigabe **Nächstes Backup prüfen** wählen. Erneutes
    Speichern der Einstellungen ist für die Übernahme nicht erforderlich.
 3. Ein manuelles Backup durchführen und den neuen Sicherungsstand auf der
    vorgesehenen Freigabe kontrollieren. Nach einer erneuten Einbindung der
@@ -72,9 +78,9 @@ inaktiven Freigabe kann der Zielpfad weiterhin direkt eingegeben werden.
 
 Die LoxBerry-Pluginverwaltung erhält die numerische Version `1.2.7`.
 Das Paket zum Tag `v1.2.7-beta` heisst `LoxBerryHostBackup_1.2.7.zip`.
-Die [Vorabversion](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta) ist für manuelle Tests verfügbar.
-Beide LoxBerry-Updatekanäle bleiben bis zur ausdrücklichen Freigabe auf
-1.2.6. Bereits installierte Betaversionen werden nicht zurückgesetzt.
+Die [Vorabversion](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta) ist für den
+automatischen Vorabkanal freigegeben. Der reguläre Kanal bleibt auf 1.2.6.
+Ein Wechsel zurück zum regulären Kanal löst kein automatisches Downgrade aus.
 
 ## Prüfnachweis
 

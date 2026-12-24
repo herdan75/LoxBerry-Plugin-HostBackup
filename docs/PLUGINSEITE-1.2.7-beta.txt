@@ -1,0 +1,32 @@
+LoxBerry Host Backup · 24.12.2026
+https://wiki.loxberry.de/plugins/host-backup/start
+
+Plugin-Daten
+
+Status: STABLE
+Version: 1.2.6
+Min. LB Version: 2.0.0
+Release Download: https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.6/LoxBerryHostBackup_1.2.6.zip
+Pre-Release Download: https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.7-beta/LoxBerryHostBackup_1.2.7.zip
+
+Aktuelle Versionen
+
+**Stabile Version 1.2.6 vom 10.12.2026** · **Vorabversion 1.2.7-beta vom 24.12.2026**
+
+Wer für Host Backup automatische Updates inklusive Vorabversionen aktiviert hat, erhält die 1.2.7-beta über die LoxBerry-Pluginverwaltung. Im regulären Kanal bleibt 1.2.6 aktuell.
+
+Nach einem Neustart des SMB-Servers erkennt Host Backup eine erneut eingebundene Freigabe auch dann wieder, wenn Linux ihr eine andere Gerätenummer zuweist. Sobald die Freigabe erreichbar ist, genügt bei einem bestehenden Ziel aus 1.2.6 zunächst **Nächstes Backup prüfen**. Die Einstellungen müssen dafür nicht erneut gespeichert werden. Anschliessend ein manuelles Testbackup durchführen und das Ziel kontrollieren.
+
+**Erste 1.2.7-beta bereits installiert?** Beide Betas melden intern 1.2.7. In diesem Fall das [[https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.7-beta/LoxBerryHostBackup_1.2.7.zip|aktualisierte ZIP]] unverändert über die bestehende Installation einspielen. Vorher laufende Aufgaben abschliessen lassen und die Einstellungen exportieren. Die bisherige Installation beibehalten.
+
+Eintrag für den Versionsverlauf
+
+**1.2.7-beta – 24.12.2026**
+
+  * Die Vorprüfung erkennt die aktive SMB-Freigabe hinter autofs. Ein Wechsel der Gerätenummer allein blockiert das Backup nicht mehr. Eine fremde Freigabe am gleichen Pfad wird beim Speichern abgewiesen.
+  * Die Zielauswahl zeigt auch mehr als sechs aktive Freigaben und blendet verdeckte Ziele aus.
+  * Flüchtige Diagnoseprotokolle sind standardmässig ausgeschlossen. Die Auswahl und ein individuelles Importlimit bleiben beim Speichern erhalten.
+
+Weitere Informationen
+
+[[https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta|Vorabversion 1.2.7-beta mit Update-Hinweisen und Prüfsumme]]

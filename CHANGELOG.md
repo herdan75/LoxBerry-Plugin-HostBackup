@@ -11,7 +11,13 @@ validiert werden.
 
 ## [1.2.7-beta] - 2026-12-24
 
-### Aktualisiertes Paket für manuelle Tests
+### Freigabe für den LoxBerry-Vorabkanal
+
+- Der Vorabkanal liefert das geprüfte Paket 1.2.7-beta. Stable bleibt auf 1.2.6.
+  Bei bereits installierter erster Beta das aktualisierte ZIP manuell einspielen,
+  da beide Pakete dieselbe Versionsnummer melden.
+
+### Änderungen an der ersten Beta
 
 - Beim Speichern am selben Zielpfad die Registrierung prüfen und bei
   abweichender Freigabe oder fehlendem Marker unverändert lassen.
@@ -22,7 +28,6 @@ validiert werden.
 - Verdeckte Netzwerkfreigaben aus der Zielauswahl entfernen.
 - [Erweiterte GitHub-Tests](docs/DEVELOP-1.2.7-VALIDATION.md) für Updates,
   SMB-Ausfälle, Docker-Wiederanlauf und Offline-Wiederherstellung in QEMU.
-  Beide LoxBerry-Updatekanäle verweisen auf 1.2.6.
 - Der [Praxistest mit DietPi und LoxBerry](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/51556426567)
   umfasst zwei Neustarts des Ubuntu-SMB-Servers und die Wiederherstellung
   beider portablen Vollsicherungen.

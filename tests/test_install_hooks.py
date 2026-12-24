@@ -301,16 +301,22 @@ class InstallHookTests(unittest.TestCase):
         self.assertIn("46261686201", beta_notes)
         self.assertIn("v1.2.6-beta/LoxBerryHostBackup_1.2.6.zip", beta_notes)
 
-    def test_stable_1_2_6_on_both_channels_preserves_existing_update_addresses(self) -> None:
+    def test_1_2_7_beta_is_only_offered_on_the_prerelease_channel(self) -> None:
         base = "https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases"
-        for name, source in (("stable", RELEASE_CFG), ("prerelease", PRERELEASE_CFG)):
+        page = (ROOT / "docs" / "PLUGINSEITE-1.2.7-beta.txt").read_text(encoding="utf-8")
+        for name, source, version, tag in (
+            ("Release", RELEASE_CFG, "1.2.6", "v1.2.6"),
+            ("Pre-Release", PRERELEASE_CFG, "1.2.7", "v1.2.7-beta"),
+        ):
             with self.subTest(channel=name):
                 channel = configparser.ConfigParser()
                 channel.read_string(source)
-                self.assertEqual(channel["AUTOUPDATE"]["VERSION"], "1.2.6")
-                self.assertEqual(channel["AUTOUPDATE"]["ARCHIVEURL"],
-                                 f"{base}/download/v1.2.6/LoxBerryHostBackup_1.2.6.zip")
-                self.assertEqual(channel["AUTOUPDATE"]["INFOURL"], f"{base}/tag/v1.2.6")
+                archive = f"{base}/download/{tag}/LoxBerryHostBackup_{version}.zip"
+                self.assertEqual(channel["AUTOUPDATE"]["VERSION"], version)
+                self.assertEqual(channel["AUTOUPDATE"]["ARCHIVEURL"], archive)
+                self.assertEqual(channel["AUTOUPDATE"]["INFOURL"], f"{base}/tag/{tag}")
+                self.assertIn(f"{name} Download: {archive}", page.splitlines())
+        self.assertIn("Version: 1.2.6", page.splitlines())
         plugin = configparser.ConfigParser()
         plugin.read_string(PLUGIN_CFG)
         self.assertEqual(plugin["AUTOUPDATE"]["RELEASECFG"], "https://raw.githubusercontent.com/herdan75/LoxBerry-Plugin-HostBackup/main/release.cfg")
