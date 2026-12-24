@@ -44,6 +44,15 @@ Freigabe im Pfad unter `/media/smb` passen. Kann das Plugin eine alte
 Konfiguration unverändert. Andere frühere `autofs`-Ziele erst nach Kontrolle
 des eingebundenen Datenträgers neu registrieren.
 
+## NAS-Zielauswahl
+
+Die Zielauswahl zeigt auch die siebte und weitere aktive Netzwerkfreigaben.
+Bereits eingebundene SMB-Ziele unter `/media/smb/<Server>/<Freigabe>` sind
+auch dann sichtbar, wenn die Speicherliste von LoxBerry sie nicht enthält.
+Der freie Speicher wird für das gespeicherte Ziel geprüft. Dadurch muss die
+Oberfläche nicht für jeden Vorschlag eine NAS-Abfrage starten. Bei einer noch
+inaktiven Freigabe kann der Zielpfad weiterhin direkt eingegeben werden.
+
 ## Paket und Updatekanäle
 
 Die LoxBerry-Pluginverwaltung erhält die numerische Version `1.2.7`.

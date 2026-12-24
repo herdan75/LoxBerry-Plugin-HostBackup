@@ -20,6 +20,9 @@ validiert werden.
   `autofs`-Map und passendem Marker wird eine frühere `autofs`-Registrierung
   automatisch auf die aktive CIFS-/SMB3-Freigabe umgestellt. Fehlt die
   Freigabe, bricht die Prüfung ab. Lokale Gerätekennungen werden weiter geprüft.
+- Die Zielauswahl zeigt auch mehr als sechs Netzwerkfreigaben und berücksichtigt
+  aktive SMB-Freigaben unter `/media/smb`. Die Speicherprüfung für das gewählte
+  Netzwerkziel erfolgt nach dem Speichern.
 - Interne Pluginversion `1.2.7`, Tag `v1.2.7-beta`, Paket
   `LoxBerryHostBackup_1.2.7.zip`. Der reguläre Kanal bleibt auf 1.2.6.
   [Release Notes](docs/RELEASE-1.2.7-beta.md)

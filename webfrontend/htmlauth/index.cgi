@@ -1450,16 +1450,65 @@ sub render_target_notice {
   return qq{<section class="inline-notice $target_state"><strong>Dateisystem-Pr&uuml;fung:</strong> $target_message<br><span>Erkannt: <code>$target_fs</code>, $target_free.</span></section>};
 }
 
+# Inventory only. Do not enumerate /media/smb, probe dormant automounts, or
+# put mount sources/options (which can contain credentials) into the page.
+sub picker_mount_types {
+  open my $fh, '<:raw', '/proc/self/mountinfo' or return {};
+  my (%layers, %types);
+  while (my $line = <$fh>) {
+    my ($head, $tail) = split / - /, $line, 2;
+    next unless defined $tail;
+    my ($id, $parent, undef, undef, $path) = split / /, $head, 6;
+    my ($fs) = split / /, $tail, 2;
+    next unless defined $path && $id =~ /^\d+$/ && $parent =~ /^\d+$/ && defined $fs && length $fs;
+    $path =~ s/\\(040|011|012|134)/chr(oct($1))/ge;
+    next if $path =~ /[\x00-\x1f\x7f]/;
+    push @{$layers{$path}}, { id => $id, parent => $parent, fs => $fs };
+  }
+  close $fh;
+  for my $path (keys %layers) {
+    my @stack = @{$layers{$path}};
+    # An ambiguous stack must hide, rather than reveal, a network ancestor.
+    $types{$path} = @stack == 1 ? $stack[0]{fs} : 'unknown';
+    next unless @stack == 2;
+    my ($auto) = grep { $_->{fs} eq 'autofs' } @stack;
+    my ($data) = grep { $_->{fs} ne 'autofs' } @stack;
+    next unless $auto && $data && $auto->{id} ne $data->{id}
+      && $data->{parent} eq $auto->{id} && $auto->{parent} ne $data->{id} && $auto->{parent} ne $auto->{id};
+    $types{$path} = $data->{fs};
+  }
+  return \%types;
+}
+
+sub picker_mount_type {
+  my ($path, $mounts) = @_;
+  return '' unless defined $path && $path =~ m{^/} && $path !~ m{(?:^|/)\.{1,2}(?:/|$)|[\x00-\x1f\x7f]};
+  $path =~ s{/+$}{};
+  while (length $path) {
+    return $mounts->{$path} if exists $mounts->{$path};
+    $path =~ s{/[^/]*$}{};
+  }
+  return '';
+}
+
+sub is_real_network_mount {
+  my ($path, $mounts) = @_;
+  return picker_mount_type($path, $mounts) =~ /^(?:cifs|smb3?|nfs|nfs4|fuse\.sshfs|sshfs|curlftpfs|fuse|fuseblk)$/i;
+}
+
 sub classify_target_path {
-  my ($path) = @_;
+  my ($path, $mounts) = @_;
+  my $fs = picker_mount_type($path, $mounts);
+  # Avoid one potentially blocking df per NAS. The saved target has its own
+  # live free-space and identity checks in the backend.
+  return (0, $fs, undef) if is_real_network_mount($path, $mounts) || $fs eq 'autofs' || $fs eq 'unknown';
   my $probe = $path;
   while (defined $probe && !-e $probe && $probe ne '/') {
     $probe =~ s{/+[^/]+$}{};
     $probe = '/' unless length $probe;
   }
   $probe = '/' unless defined $probe && length $probe && -e $probe;
-  my $fs = '';
-  if (open(my $fh, '-|', 'findmnt', '-no', 'FSTYPE', '-T', $probe)) {
+  if (!$fs && open(my $fh, '-|', 'findmnt', '-no', 'FSTYPE', '-T', $probe)) {
     $fs = <$fh> // '';
     close $fh;
   }
@@ -1487,41 +1536,9 @@ sub target_label_from_path {
   return $label || $path;
 }
 
-sub is_real_network_mount {
-  my ($path) = @_;
-  return 0 unless defined $path && length $path;
-
-  my $probe = $path;
-  while (defined $probe && !-e $probe && $probe ne '/') {
-    $probe =~ s{/+[^/]+$}{};
-    $probe = '/' unless length $probe;
-  }
-
-  return 0 unless defined $probe && length $probe && -e $probe;
-
-  my $target = '';
-  my $fs = '';
-
-  if (open(my $fh, '-|', 'findmnt', '-rn', '-T', $probe, '-o', 'TARGET,FSTYPE')) {
-    my $line = <$fh> // '';
-    close $fh;
-    chomp $line;
-
-    if ($line =~ /^(\S+)\s+(\S+)/) {
-      ($target, $fs) = ($1, $2);
-    }
-  }
-
-  return 0 unless length $target && length $fs;
-  return 0 if $target eq '/';
-
-  return 1 if $fs =~ /^(cifs|smb3?|nfs|nfs4|fuse\.sshfs|sshfs|curlftpfs|fuse|fuseblk)$/i;
-
-  return 0;
-}
-
 sub render_backup_target_picker {
   my ($current_root) = @_;
+  my $mounts = picker_mount_types();
   my @groups = (
     { id => 'current', title => 'Aktueller Pfad', description => 'Der derzeit gespeicherte Zielpfad.', targets => [] },
     { id => 'usb', title => 'USB-Speicher', description => 'Erkannte USB-Datenträger und LoxBerry-USB-Pfade.', targets => [] },
@@ -1534,12 +1551,17 @@ sub render_backup_target_picker {
   my $add_target = sub {
     my ($path, $group_id, $label) = @_;
     return unless defined $path && length $path;
+    $path = encode('UTF-8', $path) if utf8::is_utf8($path);
+    $label = encode('UTF-8', $label) if defined $label && utf8::is_utf8($label);
     $path =~ s{//+}{/}g;
     return if $path eq '/' || $path =~ m{^/(proc|sys|dev|run|tmp)(/|$)};
+    if ($group_id eq 'network' || $path =~ m{^/media/smb(?:/|$)}) {
+      return unless is_real_network_mount($path, $mounts);
+    }
     return if $seen{$path}++;
     $group_id ||= 'local';
     $group_id = 'local' unless $group_by_id{$group_id};
-    my ($recommended, $fs, $free) = classify_target_path($path);
+    my ($recommended, $fs, $free) = classify_target_path($path, $mounts);
     push @{$group_by_id{$group_id}->{targets}}, {
       path => $path,
       label => $label || target_label_from_path($path),
@@ -1575,14 +1597,18 @@ sub render_backup_target_picker {
       my $label = $storage_value->($item, qw(name label sharename NETSHARE_SHARENAME));
       next unless length $path;
 
-      # Netzwerkspeicher nur anzeigen, wenn wirklich ein Netzwerk-Dateisystem gemountet ist.
-      next unless is_real_network_mount($path);
-
       $add_target->("$path/loxberry-hostbackup", 'network', $label);
     }
 
     1;
   };
+
+  # LoxBerry::Storage may not list every active SMB share. The kernel's mount
+  # paths are authoritative even when autofs occupies the same directory.
+  for my $path (sort keys %$mounts) {
+    next unless $path =~ m{\A/media/smb/[^/]+/[^/]+\z} && $mounts->{$path} =~ /\A(?:cifs|smb3)\z/;
+    $add_target->("$path/loxberry-hostbackup", 'network');
+  }
 
   $add_target->($current_root, 'current', 'Aktueller Zielpfad') if defined $current_root && length $current_root;
 
@@ -1596,24 +1622,25 @@ sub render_backup_target_picker {
   );
   for my $base (@base_dirs) {
     my ($base_path, $group_id) = @$base;
-    next unless -d $base_path;
-
-    opendir(my $dh, $base_path) or next;
-    my @entries = sort grep { $_ !~ /^\./ } readdir($dh);
-    closedir($dh);
+    my @entries;
+    if (picker_mount_type($base_path, $mounts) eq 'autofs') {
+      # A dormant parent can contain already active USB or network mounts.
+      # Restrict enumeration to those children without opening the parent.
+      @entries = sort map { m{\A\Q$base_path\E/([^.\/][^/]*)\z} ? ($1) : () } keys %$mounts;
+    } else {
+      next unless -d $base_path;
+      opendir(my $dh, $base_path) or next;
+      @entries = sort grep { $_ !~ /^\./ } readdir($dh);
+      closedir($dh);
+    }
 
     for my $entry (@entries) {
       next if $entry =~ /^(lost\+found|System Volume Information)$/i;
       next if $base_path eq '/mnt' && $entry =~ /^(ftp_client|nfs_client|samba)$/;
 
       my $path = "$base_path/$entry";
-      next unless -d $path;
-
-      # Netzwerk-Basisordner wie /mnt/samba, /mnt/nfs_client oder /mnt/ftp_client
-      # nur anzeigen, wenn darunter wirklich ein Netzwerk-Dateisystem gemountet ist.
-      if ($group_id eq 'network') {
-        next unless is_real_network_mount($path);
-      }
+      next if picker_mount_type($path, $mounts) =~ /^(?:autofs|unknown)$/;
+      next unless exists $mounts->{$path} || -d $path;
 
       $add_target->("$path/loxberry-hostbackup", $group_id, $entry);
     }
@@ -1629,7 +1656,7 @@ sub render_backup_target_picker {
   for my $group (@groups) {
     my @targets = @{$group->{targets}};
     next unless @targets;
-    @targets = @targets[0..5] if @targets > 6;
+    @targets = @targets[0..5] if $group->{id} ne 'network' && @targets > 6;
     my $buttons = '';
     for my $target (@targets) {
       my $safe_path = escapeHTML($target->{path});
@@ -1637,8 +1664,8 @@ sub render_backup_target_picker {
       my $class = $target->{recommended} ? ' is-recommended' : ' is-warning';
       my $state = $target->{recommended} ? 'empfohlen' : 'pr&uuml;fen';
       my $safe_fs = escapeHTML($target->{fs});
-      my $safe_free = escapeHTML($target->{free});
-      $buttons .= qq{<button data-role="none" type="button" class="path-choice$class" draggable="true" data-backup-root="$safe_path"><span class="path-choice-head"><strong>$safe_label</strong> <em>$state</em></span><span class="path-choice-path">$safe_path</span><span class="path-choice-meta">$safe_fs &middot; frei ca. $safe_free MB</span></button>};
+      my $space = defined $target->{free} ? 'frei ca. ' . escapeHTML($target->{free}) . ' MB' : 'Speicherpr&uuml;fung nach dem Speichern';
+      $buttons .= qq{<button data-role="none" type="button" class="path-choice$class" draggable="true" data-backup-root="$safe_path"><span class="path-choice-head"><strong>$safe_label</strong> <em>$state</em></span><span class="path-choice-path">$safe_path</span><span class="path-choice-meta">$safe_fs &middot; $space</span></button>};
     }
     my $safe_title = escapeHTML($group->{title});
     my $count = scalar @targets;
