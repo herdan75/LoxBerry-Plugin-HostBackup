@@ -160,6 +160,7 @@ class Fixture:
             self.port = sock.getsockname()[1]
         self.smb = self.lab / "smb.conf"
         self.smb.write_text(f"""[global]
+workgroup = WORKGROUP
 server role = standalone server
 security = user
 map to guest = Bad User
@@ -169,9 +170,13 @@ bind interfaces only = yes
 smb ports = {self.port}
 disable netbios = yes
 server min protocol = SMB2
+unix extensions = no
 load printers = no
 printcap name = /dev/null
-log file = {self.lab}/logs/samba.%m
+logging = file
+log level = 1
+max log size = 128
+log file = {self.lab}/logs/log.%m
 pid directory = {self.lab}/pid
 lock directory = {self.lab}/lock
 state directory = {self.lab}/db
@@ -190,10 +195,14 @@ wide links = no
         self.start()
 
     def start(self):
-        self.server = sp.Popen(["smbd", "--foreground", "--no-process-group", "--configfile=" + str(self.smb)],
-                               start_new_session=True)
+        # Keep stdin open across CI steps that supply EOF. Isolate the process
+        # group and capture startup errors before Samba opens its own logs.
+        with (self.lab / "server.log").open("ab") as log:
+            self.server = sp.Popen(["smbd", "--foreground", "--no-process-group", "--configfile=" + str(self.smb)],
+                                   stdin=sp.PIPE, stdout=log, stderr=sp.STDOUT, start_new_session=True)
         for _ in range(100):
-            assert self.server.poll() is None
+            if self.server.poll() is not None:
+                raise RuntimeError(f"Loopback Samba exited during startup (status {self.server.returncode})")
             try:
                 with socket.create_connection(("127.0.0.1", self.port), .2):
                     return
@@ -202,10 +211,18 @@ wide links = no
         raise RuntimeError("Loopback Samba did not start")
 
     def stop(self):
-        if self.server and self.server.poll() is None:
-            os.killpg(self.server.pid, signal.SIGTERM)
-            self.server.wait(timeout=20)
-        self.server = None
+        if self.server:
+            if self.server.poll() is None:
+                os.killpg(self.server.pid, signal.SIGTERM)
+                self.server.wait(timeout=20)
+            self.server.stdin.close()
+            self.server = None
+
+    def diagnostics(self):
+        for path in [self.lab / "server.log", *(self.lab / "logs").glob("log.*")]:
+            if path.is_file() and path.stat().st_size:
+                print(f"Samba diagnostic {path.name}", file=sys.stderr)
+                print(path.read_bytes()[-16000:].decode(errors="replace"), file=sys.stderr)
 
     def attach(self, share="probe", direct=False, ro=False):
         mount = self.target if direct else self.cifs
@@ -390,5 +407,8 @@ if __name__ == "__main__":
         for cycle in range(1, 11):
             fixture.cycle(cycle)
         fixture.stress()
+    except Exception:
+        fixture.diagnostics()
+        raise
     finally:
         fixture.cleanup()

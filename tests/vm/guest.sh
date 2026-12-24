@@ -21,13 +21,15 @@ marker=$target/.loxberry-hostbackup-target
 fixture=$home/fixture
 first=20261224-010001
 second=20261224-010002
+interrupted=20261224-010003
 
 failed() {
     trap - ERR
     set +e
     echo "FAILED in guest at line $1"
     cat /tmp/check.json
-    tail -c 3000 /var/lib/loxberryhostbackup/logs/backup-*.log
+    tail -c 3000 /var/lib/loxberryhostbackup/logs/{backup,restore}-*.log
+    awk -v p="$target" '$5==p' /proc/self/mountinfo
     dmesg | tail -25
     echo b >/proc/sysrq-trigger
     exit 1
@@ -66,7 +68,8 @@ device() {
 connect() {
     request up
     mkdir -p "$target"
-    automount -f -v /etc/auto.master &
+    # PID 1 has no process group for the kernel autofs protocol.
+    setsid automount -f -v /etc/auto.master &
     daemon=$!
     for _ in {1..100}; do
         [[ -n $(device autofs) ]] && break
@@ -122,10 +125,9 @@ backup() {
 
 recover() {
     local id=$1 restored=/restore/$1$fixture
+    [[ $(findmnt -n -M /restore -o SOURCE) == /dev/vdb ]]
     mkdir -m 700 "/restore/$id"
-    python3 "$helpers/hostbackup-recovery.py" execute --backup "$target/$id" \
-        --backup-root "$target" --destination "/restore/$id" \
-        --mode portable-archive --storage-format portable-tar
+    ALLOW_RESTORE=1 HOSTBACKUP_OFFLINE_RESTORE=1 "$cli" restore "$id" false "/restore/$id"
     (cd "$restored" && sha256sum --quiet -c "/lab/$id.sha256")
     [[ $(readlink "$restored/link") == revision && "$restored/revision" -ef "$restored/hard" ]]
     [[ $(getfattr --only-values -n user.hb "$restored/revision") == proof ]]
@@ -151,7 +153,7 @@ if grep -qw hb_phase=upgrade /proc/cmdline; then
     install_package 1.2.6
     connect
     # Reach the normal validation thresholds without including the test OS.
-    dd if=/dev/zero of="$fixture/bulk" bs=1M count=108 status=none
+    dd if=/dev/urandom of="$fixture/bulk" bs=1M count=108 status=none
     for i in {1..150}; do echo "$i" > "$fixture/Daten Büro $i"; done
     touch "$fixture/revision"
     ln "$fixture/revision" "$fixture/hard"
@@ -171,17 +173,22 @@ if grep -qw hb_phase=upgrade /proc/cmdline; then
         [[ $(device autofs) != "$old_auto" && $(device cifs) != "$old_cifs" ]]
         cmp "$marker" /lab/marker
         if (( i == 1 )); then
-            expect preflight-backup error
-            grep -Fq 'Backup target device identity changed.' /tmp/check.json
-            echo "Reproduced 1.2.6 device identity failure on $(jq -r .target_fstype "$config")."
             if [[ $(jq -r .target_fstype "$config") == cifs ]]; then
                 # Some util-linux releases see CIFS first. Replay the reported
                 # autofs settings using this guest's original map and real ID.
+                expect preflight-backup ok
                 jq --arg src "$map" --arg dev "$old_auto" \
                     '.target_fstype="autofs" | .target_source=$src | .target_majmin=$dev' \
                     "$config" >/tmp/old.json
                 cat /tmp/old.json >"$config"
-                echo "Replaying historical autofs registration for migration."
+                expect preflight-backup error
+                grep -Fq 'Backup target source changed or is not mounted.' /tmp/check.json
+                echo "CIFS first. Replayed historical autofs registration and verified old source mismatch."
+            else
+                jq -e --arg dev "$old_auto" '.target_fstype=="autofs" and .target_majmin==$dev' "$config"
+                expect preflight-backup error
+                grep -Fq 'Backup target device identity changed.' /tmp/check.json
+                echo "Reproduced original 1.2.6 autofs device identity failure."
             fi
             cp "$config" /lab/original.json
             jq -S 'del(.target_source,.target_majmin,.target_fstype)' "$config" >/lab/settings.json
@@ -192,14 +199,28 @@ if grep -qw hb_phase=upgrade /proc/cmdline; then
         echo "Reconnect $i/10 passed."
     done
     backup "$second"
+    sync
+    request arm
+    "$cli" backup "$interrupted"
+    echo "Guest unexpectedly survived the interrupted backup."
+    false
 else
     grep -qw hb_phase=after-reset /proc/cmdline
     connect
+    "$cli" recover-services
+    jq -e '.status=="running" or .status=="failed"' "$target/$interrupted/manifest.json"
+    partial=$(stat -c '%s' "$target/$interrupted/rootfs.tar")
+    (( partial > 0 && partial < 108 * 1048576 ))
+    "$cli" preflight-restore "$interrupted" >/tmp/check.json
+    jq -e '.status=="error"' /tmp/check.json
+    echo "Preflight rejected the incomplete archive after power loss."
     registered
+    mount -t ext4 -o nosuid,nodev,noexec /dev/vdb /restore
     recover "$first"
     recover "$second"
+    umount /restore
 fi
 sync
 request 'done'
-# Abrupt guest reset after committed writes. QEMU exits via -no-reboot.
+# QEMU exits via -no-reboot after the second boot.
 echo b >/proc/sysrq-trigger

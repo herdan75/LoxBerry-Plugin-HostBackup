@@ -29,11 +29,15 @@ for shell_script in \
   package.sh \
   tests/run.sh \
   tests/run-cifs.sh \
+  tests/qualification/*.sh \
+  tests/vm/*.sh \
+  tests/extended/*.sh \
+  tests/extended/*.bash \
   tests/run-repository.sh; do
   bash -n "$shell_script"
 done
 
-python3 -m py_compile bin/*.py tests/test_*.py
+python3 -m py_compile bin/*.py tests/test_*.py tests/vm/*.py tests/extended/*.py
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 
 perl_lib="$ROOT/tests/perl"

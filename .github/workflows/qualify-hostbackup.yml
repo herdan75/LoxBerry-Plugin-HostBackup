@@ -28,6 +28,9 @@ jobs:
             done
           done
 
+      - name: Recover a real stopped Docker container after SIGKILL
+        run: bash tests/qualification/docker-recovery.sh
+
   outages:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
