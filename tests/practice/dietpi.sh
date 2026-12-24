@@ -68,6 +68,14 @@ prepare() {
         -e 's/^AUTO_SETUP_SWAPFILE_SIZE=.*/AUTO_SETUP_SWAPFILE_SIZE=0/' \
         -e 's/^SURVEY_OPTED_IN=.*/SURVEY_OPTED_IN=0/' root/boot/dietpi.txt
     printf '\nAUTO_SETUP_SSH_PUBKEY=%s\n' "$(<key.pub)" >>root/boot/dietpi.txt
+    # First-run package cleanup must not remove the kernel that is still
+    # running before the scheduled reboot into the updated system.
+    cat >root/boot/Automation_Custom_PreScript.sh <<'PREPARE'
+#!/bin/bash
+set -eu
+apt-mark manual "linux-image-$(uname -r)"
+PREPARE
+    chmod 755 root/boot/Automation_Custom_PreScript.sh
     cat >root/boot/Automation_Custom_Script.sh <<'FINISH'
 #!/bin/bash
 set -eu
@@ -162,6 +170,9 @@ diagnose() {
         trap detach EXIT
         for file in /boot/dietpi/.install_stage /var/lib/dietpi/logs/dietpi-firstboot.log /var/lib/dietpi/logs/dietpi-firstrun-setup.log /lab/install.log; do
             echo "Checking $file"
+            if [[ $file == */dietpi-firstrun-setup.log ]]; then
+                debugfs -R "cat $file" "$loopdev" 2>/dev/null | tr '\r' '\n' | grep -Eiv 'passw|secret|token|key|pin=|://.*@|credential' | cut -c1-155 | tail -16
+            fi
             debugfs -R "cat $file" "$loopdev" 2>/dev/null | tr '\r' '\n' | grep -Eai '^[0-2]$|failed|error|^E:|warning|fatal|unable|timeout|not found|could not|G_CHECK_NET|NO_PUBKEY' | grep -Eiv 'password|secret|token|key|pin=|://.*@' | cut -c1-160 | tail -16
         done
     fi
