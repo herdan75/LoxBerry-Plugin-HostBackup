@@ -23,6 +23,10 @@ ordnet die Protokolle dem jeweiligen Commit zu.
   Update erhalten und lässt sich wieder abschalten. Die Regel gilt für bekannte
   LoxBerry-Diagnosebereiche. Dauerhafte Protokolle wie `log/system/plugininstall.log`
   und Konfigurationsdaten bleiben geschützt.
+- **Importgrenze.** Beim Speichern einer anderen Einstellung setzt das
+  veröffentlichte ZIP eine individuell konfigurierte Importgrenze von
+  beispielsweise 1024 MiB auf 65536 MiB zurück. Der Teststand behält die
+  bestehende Grenze bei.
 - **Verdeckte Freigabe in der Auswahlliste.** Eine übergeordnete Einbindung
   kann eine darunter aufgeführte Freigabe unerreichbar machen. Die korrigierte
   Anzeige prüft die sichtbaren übergeordneten Mounts, unabhängig von der
@@ -37,7 +41,7 @@ ordnet die Protokolle dem jeweiligen Commit zu.
 | `outages` | Je zehn Durchgänge mit archivierter Beta und aktuellem Backend. Echte SMB-, autofs- und ext4-Mounts, wechselnde Kennungen, ältere und neue Archive samt Wiederherstellung, falsche Freigabe, Schreibschutz, falscher Marker, voller Datenträger, Verbindungsabbruch beim Schreiben und Gerätewechsel |
 | `vm` | [QEMU-Test](../tests/vm/README.md) mit den installierten Paketen. Der Gast bleibt während zehn Samba-Neustarts aktiv. Eine weitere Sicherung wird mitten im Schreibvorgang abgebrochen. Die Wiederherstellung beider vollständigen Sicherungen erfolgt nach einem Neustart auf einer separaten virtuellen Platte |
 
-Die Tests für die archivierte Beta prüfen bei den beiden bekannten Speicherfehlern,
+Die Tests für die archivierte Beta prüfen bei den drei bekannten Speicherfehlern,
 dass der Fehler wirklich auftritt. Das Testpaket muss sich in denselben Situationen
 korrekt verhalten. Ein grüner Lauf gibt die archivierte Beta nicht frei.
 Der Schritt zum Hochladen eines Release-Pakets setzt die erfolgreiche Ausführung
@@ -58,6 +62,7 @@ ohne beschriebenen Pluginfehler.
 | #3, autofs 0:57 auf 0:40 mit CIFS 0:60 | `test_target_mount.test_visible_layer_is_selected_by_id_in_either_order` |
 | Alte autofs-Registrierung einmalig übernehmen | `test_target_registration.test_matching_automount_migrates_once_and_pins_the_actual_source` |
 | Kein Überschreiben einer zwischenzeitlich geänderten Konfiguration | `test_target_registration.test_concurrent_new_target_is_not_overwritten_by_stale_migration` |
+| Individuelles Importlimit beim Speichern beibehalten | `test_target_resave.test_retention_save_preserves_custom_import_limit` |
 | Neue Freigabe trotz kopiertem Marker ablehnen | `test_target_resave.test_other_share_with_copied_marker_is_still_rejected` |
 | Lokale Platte ausgetauscht | `test_target_resave.test_replaced_local_device_is_rejected` |
 | Auch die siebte NAS-Freigabe anzeigen | `test_target_picker.test_all_active_shares_including_the_seventh_are_offered_once` |

@@ -16,6 +16,7 @@ validiert werden.
 - Flüchtige Diagnoseprotokolle standardmässig auslassen. Der Schalter
   übermittelt jetzt sowohl die Aktivierung als auch die Deaktivierung.
   Vorhandene Einstellungen bleiben beim Upgrade erhalten.
+- Ein individuelles Grössenlimit für den Import beim Speichern beibehalten.
 - Verdeckte Netzwerkfreigaben aus der Zielauswahl entfernen.
 - [Erweiterte GitHub-Tests](docs/DEVELOP-1.2.7-VALIDATION.md) für Updates,
   SMB-Ausfälle, Docker-Wiederanlauf und Offline-Wiederherstellung in QEMU.

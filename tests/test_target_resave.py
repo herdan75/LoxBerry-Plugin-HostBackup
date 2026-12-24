@@ -88,6 +88,12 @@ current_mount_value() {
         self.assertEqual((current["target_marker"], current["target_source"], current["target_majmin"]),
                          (TOKEN, SHARE, ""))
 
+    def test_retention_save_preserves_custom_import_limit(self):
+        self.saved.update(import_max_size_mb=1024, include_runtime_logs=True)
+        current = self.save()
+        self.assertEqual(current["import_max_size_mb"], 1024)
+        self.assertIs(current["include_runtime_logs"], True)
+
     def test_missing_marker_cannot_be_recreated_by_unrelated_save(self):
         self.marker.unlink()
         self.save(reject=True)

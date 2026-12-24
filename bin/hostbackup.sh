@@ -494,7 +494,7 @@ save_config() {
     $cfg->{include_runtime_logs} = length($include_runtime_logs)
       ? ($include_runtime_logs eq "true" ? JSON::PP::true : JSON::PP::false)
       : ($old->{include_runtime_logs} // JSON::PP::false);
-    for my $key (qw(retention_mode keep_daily keep_weekly keep_monthly log_retention_days quarantine_retention_days integrity_enabled integrity_interval_days)) {
+    for my $key (qw(import_max_size_mb retention_mode keep_daily keep_weekly keep_monthly log_retention_days quarantine_retention_days integrity_enabled integrity_interval_days)) {
       $cfg->{$key} = $old->{$key} if exists $old->{$key};
     }
     my ($fh, $tmp) = tempfile(".config-XXXXXX", DIR => dirname($file), UNLINK => 0);

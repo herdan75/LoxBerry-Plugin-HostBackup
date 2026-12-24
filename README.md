@@ -17,7 +17,8 @@ Das veröffentlichte Beta-ZIP kann beim Speichern ein fremdes Ziel am
 bisherigen Pfad übernehmen. Bei einem Zielkonflikt die Einstellungen
 unverändert lassen und die ursprüngliche Freigabe wieder verbinden.
 Die Beta ignoriert ausserdem Änderungen am Schalter für flüchtige
-Diagnoseprotokolle und kann verdeckte Freigaben anzeigen. Die Korrekturen
+Diagnoseprotokolle, setzt ein individuelles Importlimit zurück und kann
+verdeckte Freigaben anzeigen. Die Korrekturen
 liegen auf `develop`. Flüchtige Protokolle bleiben standardmässig ausgeschaltet.
 [Prüfumfang und bekannte Einschränkungen](docs/DEVELOP-1.2.7-VALIDATION.md)
 

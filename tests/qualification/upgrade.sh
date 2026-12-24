@@ -30,9 +30,9 @@ install_package() {
 install_package "$1"
 "$cli" save-config "$target" '/media/usb/Backup Test' false false 7 true daily 03:17 0 1 '*' 0 1 '' '' true full '' false '' true true true true native-strict
 # The archived CLI drops the flag. Model installations with an explicitly
-# enabled setting by changing that single JSON key before the real update.
+# enabled setting and a locally configured import limit before the real update.
 if [[ ${3:-} == opted-in ]]; then
-  jq '.include_runtime_logs = true' "$config" >/lab/opted-in.json
+  jq '.include_runtime_logs = true | .import_max_size_mb = 1024' "$config" >/lab/opted-in.json
   cat /lab/opted-in.json >"$config"
 fi
 cp "$config" /lab/original.json
@@ -62,10 +62,12 @@ if [[ $1 == 1.2.6 ]]; then
     save false
     if [[ $2 == 1.2.7 ]]; then
       jq -e '.include_runtime_logs == true' "$config" >/dev/null
-      echo 'Confirmed archived beta also ignores explicit opt-out after upgrade.'
+      jq -e '.import_max_size_mb == 65536' "$config" >/dev/null
+      echo 'Confirmed archived beta ignores opt-out and resets custom import limit.'
     else
       jq -e '.include_runtime_logs == false' "$config" >/dev/null
-      echo 'Candidate preserved prior opt-in until explicit opt-out.'
+      jq -e '.import_max_size_mb == 1024' "$config" >/dev/null
+      echo 'Candidate retained the import limit and preserved prior opt-in until explicit opt-out.'
     fi
     exit 0
   fi
