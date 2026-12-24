@@ -17,7 +17,7 @@ running() {
 client() {
     timeout 900 ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=6 \
         -o ServerAliveInterval=12 -o ServerAliveCountMax=4 -o LogLevel=ERROR \
-        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$vm/known_hosts" \
+        -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$vm/known_hosts" \
         -i "$vm/key" -p 22222 root@127.0.0.1 "$@" </dev/null
 }
 detach() {
@@ -50,6 +50,11 @@ prepare() {
     cp install.sh "$LAB/smb.pass" "$here"/{lox-setup,exercise}.sh root/lab/
     install -d -m 700 root/root/.ssh
     install -m 600 key.pub root/root/.ssh/authorized_keys
+    # DietPi replaces Dropbear with OpenSSH on first run. Trust only the
+    # fresh test OpenSSH host key, even if the first poll hits Dropbear.
+    install -d -m 755 root/etc/ssh
+    ssh-keygen -q -t ed25519 -N '' -f root/etc/ssh/ssh_host_ed25519_key
+    printf '[127.0.0.1]:22222 %s\n' "$(<root/etc/ssh/ssh_host_ed25519_key.pub)" >known_hosts
     sed -i -e 's/^AUTO_SETUP_AUTOMATED=.*/AUTO_SETUP_AUTOMATED=1/' \
         -e "s/^AUTO_SETUP_GLOBAL_PASSWORD=.*/AUTO_SETUP_GLOBAL_PASSWORD=$(openssl rand -hex 18)/" \
         -e 's/^AUTO_SETUP_SSH_SERVER_INDEX=.*/AUTO_SETUP_SSH_SERVER_INDEX=-2/' \
@@ -104,7 +109,7 @@ wait_ready() {
     local stage=$1 max=$2 msg result
     for (( n=1; n<=max; n++ )); do
         running || { echo 'DietPi QEMU stopped'; return 1; }
-        if result=$(client "test ! -f /lab/install.failed || { echo failed; exit 0; }
+        if result=$(client "test ! -f /lab/install.failed && test ! -f /tmp/.dietpi-login_firstrun_setup_err || { echo failed; exit 0; }
                 test -s /lab/$stage && ! cmp -s /lab/$stage /proc/sys/kernel/random/boot_id && echo ready" 2>/dev/null); then
             [[ $result != *failed* ]] || return 1
             if [[ $result == *ready* ]]; then return 0; fi
@@ -123,6 +128,20 @@ diagnose() {
     tail -c 26000 "$vm/serial.log" | tr '\r' '\n' | grep -Eai 'failed|error|kernel panic|unable|timeout|not found|dietpi-.*service' | grep -Eiv 'password|secret|token|key|pin=' | tail -25
     client 'cat /boot/dietpi/.install_stage; systemctl --failed --no-pager
         grep -aihE "failed|error|^E:|^W:|unable|not found|fatal" /lab/install.log /var/lib/dietpi/logs/dietpi-firstrun-setup.log 2>/dev/null | grep -Eiv "password|secret|token|key|pin=|://.*@" | cut -c1-180 | tail -30'
+    # If setup failed before OpenSSH started, read only the failed VM's
+    # setup diagnostics, with no access to any host block device.
+    if running; then
+        kill -TERM "$pid"
+        for _ in {1..20}; do running || break; sleep .5; done
+    fi
+    if ! running && [[ -f $vm/root.img ]]; then
+        loopdev=$(losetup --read-only --offset 1048576 --find --show "$vm/root.img") || exit 1
+        trap detach EXIT
+        for file in /boot/dietpi/.install_stage /var/lib/dietpi/logs/dietpi-firstboot.log /var/lib/dietpi/logs/dietpi-firstrun-setup.log /lab/install.log; do
+            echo "Checking $file"
+            debugfs -R "cat $file" "$loopdev" 2>/dev/null | tr '\r' '\n' | grep -Eai '^[0-2]$|failed|error|^E:|warning|fatal|unable|timeout|not found|could not|G_CHECK_NET|NO_PUBKEY' | grep -Eiv 'password|secret|token|key|pin=|://.*@' | cut -c1-160 | tail -16
+        done
+    fi
     exit 1
 }
 case $1 in
