@@ -79,7 +79,12 @@ set -eu
 cd /lab
 test -f .practice && test "$(cat /boot/dietpi/.install_stage)" = 2
 trap 'touch /lab/install.failed' ERR
-export TERM=xterm
+export TERM=xterm G_INTERACTIVE=0 DEBIAN_FRONTEND=noninteractive
+# Keep the running VM kernel while the installer changes the APT sources.
+apt-mark manual "linux-image-$(uname -r)"
+printf 'timeout = 25\ntries = 3\ninet4_only = on\n' >/lab/wgetrc
+export WGETRC=/lab/wgetrc
+printf 'Acquire::Retries "3";\nAcquire::ForceIPv4 "true";\nAcquire::https::Timeout "30";\n' >/etc/apt/apt.conf.d/90-lab
 bash /lab/install.sh -t 4.0.1.7.1 > /lab/install.log 2>&1
 grep -Fq 'WE ARE DONE' /lab/install.log
 test -s /opt/loxberry/config/system/general.json
@@ -106,7 +111,7 @@ PROVISION
         -device virtio-net-pci,netdev=lan,romfile= -daemonize -pidfile "$pidfile"
 }
 wait_ready() {
-    local stage=$1 max=$2 msg result
+    local stage=$1 max=$2 msg result previous="" stalled=0
     for (( n=1; n<=max; n++ )); do
         running || { echo 'DietPi QEMU stopped'; return 1; }
         if result=$(client "test ! -f /lab/install.failed && test ! -f /tmp/.dietpi-login_firstrun_setup_err || { echo failed; exit 0; }
@@ -115,7 +120,13 @@ wait_ready() {
             if [[ $result == *ready* ]]; then return 0; fi
         fi
         if (( n % 12 == 0 )); then
-            msg=$(client 'wc -c /lab/install.log /var/lib/dietpi/logs/dietpi-firstrun-setup.log 2>/dev/null' 2>/dev/null || :)
+            msg=$(client 'wc -c /lab/install.log /var/lib/dietpi/logs/dietpi-firstrun-setup.log /var/log/dpkg.log 2>/dev/null' 2>/dev/null || :)
+            if [[ $stage == installed && -n $msg && $msg == "$previous" ]]; then
+                (( ++stalled < 3 )) || return 1
+            else
+                stalled=0
+            fi
+            previous=$msg
             printf 'Waiting for %s %s\n' "$stage" "$msg"
         fi
         sleep 5
@@ -127,6 +138,9 @@ diagnose() {
     set +e
     tail -c 26000 "$vm/serial.log" | tr '\r' '\n' | grep -Eai 'failed|error|kernel panic|unable|timeout|not found|dietpi-.*service' | grep -Eiv 'password|secret|token|key|pin=' | tail -25
     client 'cat /boot/dietpi/.install_stage; systemctl --failed --no-pager
+        systemctl show hb-install -p ActiveState -p Result -p ExecMainStatus
+        ps -eo pid,ppid,etime,stat,wchan:20,comm --forest | grep -Ei "install|apt|dpkg|curl|wget|debian|gpg|whiptail|dietpi|bash|sleep|debconf|perl|python|node|yarn|systemctl" | tail -42
+        tail -c 4000 /lab/install.log | tr "\r" "\n" | grep -Eiv "passw|secret|token|key|pin=|://.*@|credential" | cut -c1-180 | tail -24
         grep -aihE "failed|error|^E:|^W:|unable|not found|fatal" /lab/install.log /var/lib/dietpi/logs/dietpi-firstrun-setup.log 2>/dev/null | grep -Eiv "password|secret|token|key|pin=|://.*@" | cut -c1-180 | tail -30'
     # If setup failed before OpenSSH started, read only the failed VM's
     # setup diagnostics, with no access to any host block device.
