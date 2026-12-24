@@ -301,17 +301,16 @@ class InstallHookTests(unittest.TestCase):
         self.assertIn("46261686201", beta_notes)
         self.assertIn("v1.2.6-beta/LoxBerryHostBackup_1.2.6.zip", beta_notes)
 
-    def test_beta_1_2_7_keeps_stable_1_2_6_and_existing_update_addresses(self) -> None:
+    def test_stable_1_2_6_on_both_channels_preserves_existing_update_addresses(self) -> None:
         base = "https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases"
-        for name, source, version, tag in (("stable", RELEASE_CFG, "1.2.6", "v1.2.6"),
-                                           ("prerelease", PRERELEASE_CFG, "1.2.7", "v1.2.7-beta")):
+        for name, source in (("stable", RELEASE_CFG), ("prerelease", PRERELEASE_CFG)):
             with self.subTest(channel=name):
                 channel = configparser.ConfigParser()
                 channel.read_string(source)
-                self.assertEqual(channel["AUTOUPDATE"]["VERSION"], version)
+                self.assertEqual(channel["AUTOUPDATE"]["VERSION"], "1.2.6")
                 self.assertEqual(channel["AUTOUPDATE"]["ARCHIVEURL"],
-                                 f"{base}/download/{tag}/LoxBerryHostBackup_{version}.zip")
-                self.assertEqual(channel["AUTOUPDATE"]["INFOURL"], f"{base}/tag/{tag}")
+                                 f"{base}/download/v1.2.6/LoxBerryHostBackup_1.2.6.zip")
+                self.assertEqual(channel["AUTOUPDATE"]["INFOURL"], f"{base}/tag/v1.2.6")
         plugin = configparser.ConfigParser()
         plugin.read_string(PLUGIN_CFG)
         self.assertEqual(plugin["AUTOUPDATE"]["RELEASECFG"], "https://raw.githubusercontent.com/herdan75/LoxBerry-Plugin-HostBackup/main/release.cfg")

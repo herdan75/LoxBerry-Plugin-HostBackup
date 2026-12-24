@@ -2,7 +2,7 @@
 
 **Stabile Version: 1.2.6 vom 10.12.2026.**
 
-**Vorabversion auf `develop`** · [1.2.7-beta vom 24.12.2026](docs/RELEASE-1.2.7-beta.md)
+**Nur zum manuellen Test, kein automatisches Update** · [1.2.7-beta vom 24.12.2026](docs/RELEASE-1.2.7-beta.md)
 
 Dateibasiertes Host-Backup und Restore für LoxBerry, Docker und Linux-Dienste:
 lokale und portable NAS-Sicherungen, Vollbackups, platzsparende Sicherungsstände,
@@ -1688,10 +1688,9 @@ Branch-Zuordnung für 1.2.7-beta
 - `main/release.cfg`: regulärer Updatekanal
 - `develop/prerelease.cfg`: Vorabkanal
 
-Der Vorabkanal bietet das geprüfte Installationspaket 1.2.7-beta an.
-Der reguläre Kanal bleibt auf dem stabilen Paket 1.2.6. Massgebend sind die
-entfernten Kanaldateien. Das unveränderte Vorabpaket enthält noch den Stand
-der Kanaldateien vor der Freigabe.
+Beide Updatekanäle bieten 1.2.6 an. Das Paket 1.2.7-beta steht bis zum
+Abschluss der erweiterten Tests ausschliesslich zum manuellen Test bereit.
+Bereits installierte Versionen werden nicht automatisch zurückgesetzt.
 Die in `plugin.cfg` hinterlegten Kanaladressen und frühere Release-Pakete
 bleiben unverändert. Die Wiki-/Pluginseite wird separat gepflegt.
 
