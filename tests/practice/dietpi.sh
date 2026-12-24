@@ -48,6 +48,9 @@ prepare() {
     mkdir -m 755 root/lab
     touch root/lab/.practice
     cp install.sh "$LAB/smb.pass" "$here"/{lox-setup,exercise}.sh root/lab/
+    # The first-run upgrade also contacts distribution mirrors before
+    # OpenSSH becomes available. Keep connection retries bounded there too.
+    printf 'Acquire::Retries "3";\nAcquire::ForceIPv4 "true";\nAcquire::https::Timeout "30";\n' >root/etc/apt/apt.conf.d/90-lab
     install -d -m 700 root/root/.ssh
     install -m 600 key.pub root/root/.ssh/authorized_keys
     # DietPi replaces Dropbear with OpenSSH on first run. Trust only the
@@ -59,6 +62,7 @@ prepare() {
         -e "s/^AUTO_SETUP_GLOBAL_PASSWORD=.*/AUTO_SETUP_GLOBAL_PASSWORD=$(openssl rand -hex 18)/" \
         -e 's/^AUTO_SETUP_SSH_SERVER_INDEX=.*/AUTO_SETUP_SSH_SERVER_INDEX=-2/' \
         -e 's/^CONFIG_CHECK_CONNECTION_IP=.*/CONFIG_CHECK_CONNECTION_IP=10.0.2.2/' \
+        -e 's/^CONFIG_G_CHECK_URL_ATTEMPTS=.*/CONFIG_G_CHECK_URL_ATTEMPTS=4/' \
         -e 's/^CONFIG_NTP_MODE=.*/CONFIG_NTP_MODE=0/' \
         -e 's/^CONFIG_ENABLE_IPV6=.*/CONFIG_ENABLE_IPV6=0/' \
         -e 's/^AUTO_SETUP_SWAPFILE_SIZE=.*/AUTO_SETUP_SWAPFILE_SIZE=0/' \
@@ -84,7 +88,8 @@ export TERM=xterm G_INTERACTIVE=0 DEBIAN_FRONTEND=noninteractive
 apt-mark manual "linux-image-$(uname -r)"
 printf 'timeout = 25\ntries = 3\ninet4_only = on\n' >/lab/wgetrc
 export WGETRC=/lab/wgetrc
-printf 'Acquire::Retries "3";\nAcquire::ForceIPv4 "true";\nAcquire::https::Timeout "30";\n' >/etc/apt/apt.conf.d/90-lab
+printf 'connect-timeout = 20\nmax-time = 150\nretry = 2\nipv4\n' >/lab/.curlrc
+export CURL_HOME=/lab
 bash /lab/install.sh -t 4.0.1.7.1 > /lab/install.log 2>&1
 grep -Fq 'WE ARE DONE' /lab/install.log
 test -s /opt/loxberry/config/system/general.json
