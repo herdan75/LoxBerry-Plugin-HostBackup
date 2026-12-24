@@ -1,7 +1,7 @@
 #!/bin/bash
 # Disposable container only: root hooks and all cron paths belong to this image.
 set -euo pipefail
-[[ -f /.dockerenv && $EUID == 0 && -d /bundles && $# == 2 ]] || exit 64
+[[ -f /.dockerenv && $EUID == 0 && -d /bundles && ( $# == 2 || ( $# == 3 && $1 == 1.2.6 && $3 == opted-in ) ) ]] || exit 64
 home=/opt/loxberry
 name=loxberryhostbackup
 cli=/usr/local/sbin/loxberryhostbackup
@@ -29,12 +29,23 @@ install_package() {
 }
 install_package "$1"
 "$cli" save-config "$target" '/media/usb/Backup Test' false false 7 true daily 03:17 0 1 '*' 0 1 '' '' true full '' false '' true true true true native-strict
+# The archived CLI drops the flag. Model installations with an explicitly
+# enabled setting by changing that single JSON key before the real update.
+if [[ ${3:-} == opted-in ]]; then
+  jq '.include_runtime_logs = true' "$config" >/lab/opted-in.json
+  cat /lab/opted-in.json >"$config"
+fi
 cp "$config" /lab/original.json
 cp "$marker" /lab/marker
 printf 'earlier backup\n' > "$target/existing"
 install_package "$2"
 cmp "$config" /lab/original.json
 cmp "$marker" /lab/marker
+if [[ ${3:-} == opted-in ]]; then
+  "$cli" config | jq -e '.include_runtime_logs == true' >/dev/null
+else
+  "$cli" config | jq -e '.include_runtime_logs == false' >/dev/null
+fi
 grep -q '17 3 .*root' /etc/cron.d/loxberryhostbackup
 "$cli" config | jq -e '.keep_backups==7 and .schedule_enabled and .schedule_time=="03:17" and .root_permission_ack' >/dev/null
 "$cli" target-info | jq -e '.configured and .status=="ok"' >/dev/null
@@ -47,6 +58,17 @@ if [[ $1 == 1.2.6 ]]; then
   save() {
     /usr/local/sbin/loxberryhostbackup-sudo save-config "$target" '' false false 8 true daily 03:17 0 1 '*' 0 1 '' '' true full '' false '' true true true true native-strict '' "$1"
   }
+  if [[ ${3:-} == opted-in ]]; then
+    save false
+    if [[ $2 == 1.2.7 ]]; then
+      jq -e '.include_runtime_logs == true' "$config" >/dev/null
+      echo 'Confirmed archived beta also ignores explicit opt-out after upgrade.'
+    else
+      jq -e '.include_runtime_logs == false' "$config" >/dev/null
+      echo 'Candidate preserved prior opt-in until explicit opt-out.'
+    fi
+    exit 0
+  fi
   save true
   if [[ $2 == 1.2.7 ]]; then
     jq -e '.include_runtime_logs == false' "$config" >/dev/null

@@ -11,6 +11,16 @@ Zeitplanung, Datenquellenauswahl und Integritätsprüfung.
 [Download und Update](#installation) · [Release Notes 1.2.6](docs/RELEASE-1.2.6.md) ·
 [Versionsverlauf](CHANGELOG.md)
 
+## Teststand auf develop
+
+Das veröffentlichte Beta-ZIP kann beim Speichern ein fremdes Ziel am
+bisherigen Pfad übernehmen. Bei einem Zielkonflikt die Einstellungen
+unverändert lassen und die ursprüngliche Freigabe wieder verbinden.
+Die Beta ignoriert ausserdem Änderungen am Schalter für flüchtige
+Diagnoseprotokolle und kann verdeckte Freigaben anzeigen. Die Korrekturen
+liegen auf `develop`. Flüchtige Protokolle bleiben standardmässig ausgeschaltet.
+[Prüfumfang und bekannte Einschränkungen](docs/DEVELOP-1.2.7-VALIDATION.md)
+
 ## Neu in 1.2.7-beta
 
 Die Vorprüfung erkennt eine per `autofs` eingebundene SMB-Freigabe auch nach

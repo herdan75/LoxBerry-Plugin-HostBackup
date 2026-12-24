@@ -1,9 +1,13 @@
 #!/bin/bash
 # Run only on the disposable GitHub runner. Inputs must be the verified
-# release ZIPs, never a checkout, NAS credentials or an existing disk.
+# release ZIPs and optionally a candidate ZIP produced in the same job.
 set -euo pipefail
-[[ $EUID == 0 && ${HOSTBACKUP_VM_TEST:-} == 1 && $# == 2 ]] || exit 64
+[[ $EUID == 0 && ${HOSTBACKUP_VM_TEST:-} == 1 && ( $# == 2 || $# == 3 ) ]] || exit 64
 [[ $(uname -m) == x86_64 && -s $1 && -s $2 ]] || exit 64
+if (( $# == 3 )); then
+    [[ -f $3 && ! -L $3 && -s $3 ]] || exit 64
+    sha256sum -- "$3"
+fi
 printf '%s  %s\n' \
   8f386d3b0388621630e0815046de2625bf7ac6136aef7cc98523c3a656511e20 "$1" \
   f1dbaedd17c861628660f7f0db061423979975089dbe8f17f979e623da684276 "$2" | sha256sum -c -
@@ -26,6 +30,7 @@ mkdir "$lab"/{root,disk,share}
 docker export "$images-guest" | tar -C "$lab/root" -xpf - --numeric-owner
 cp "$1" "$lab/root/lab/1.2.6.zip"
 cp "$2" "$lab/root/lab/1.2.7.zip"
+if (( $# == 3 )); then cp -- "$3" "$lab/root/lab/candidate.zip"; fi
 cp "$lab/root"/boot/vmlinuz-* "$lab/disk/kernel"
 cp "$lab/root"/boot/initrd.img-* "$lab/disk/initrd"
 truncate -s 4G "$lab/disk/root.ext4"

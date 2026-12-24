@@ -6,6 +6,11 @@ brach die Vorprüfung nach einem Neustart des SMB-Servers mit
 `Backup target device identity changed.` ab, obwohl dieselbe Freigabe wieder
 erreichbar war.
 
+**Nachträglicher Prüfhinweis** · Das veröffentlichte ZIP enthält noch
+[Fehler beim Speichern und in der Zielauswahl](DEVELOP-1.2.7-VALIDATION.md).
+Die Korrekturen liegen ausschliesslich auf `develop`. Diese Beta nur auf
+einem separaten Testsystem einsetzen.
+
 ## Update von 1.2.6
 
 1. Laufende Aufgaben abschliessen lassen und die Einstellungen exportieren.

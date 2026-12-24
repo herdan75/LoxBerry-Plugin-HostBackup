@@ -19,6 +19,10 @@ target=/media/smb/10.0.2.2/LoxBerryBackup
 share=//10.0.2.2/LoxBerryBackup
 marker=$target/.loxberry-hostbackup-target
 fixture=$home/fixture
+volatile=$home/log/plugins/sample/volatile.log
+audit=$home/log/system/plugininstall.log
+package=1.2.7
+if [[ -s /lab/candidate.zip ]]; then package=candidate; fi
 first=20261224-010001
 second=20261224-010002
 interrupted=20261224-010003
@@ -117,6 +121,9 @@ registered() {
 backup() {
     local id=$1
     echo "$id" > "$fixture/revision"
+    echo "installation $id" > "$audit"
+    echo "runtime $id" > "$volatile"
+    cp "$config" "/lab/$id.config"
     (cd "$fixture" && find . -type f -print0 | sort -z | xargs -0 sha256sum) >"/lab/$id.sha256"
     "$cli" backup "$id"
     jq -e '.status=="complete" and .backup.storage_format=="portable-tar"' "$target/$id/manifest.json"
@@ -128,6 +135,16 @@ recover() {
     [[ $(findmnt -n -M /restore -o SOURCE) == /dev/vdb ]]
     mkdir -m 700 "/restore/$id"
     ALLOW_RESTORE=1 HOSTBACKUP_OFFLINE_RESTORE=1 "$cli" restore "$id" false "/restore/$id"
+    cmp "/lab/$id.config" "/restore/$id$config"
+    cmp "/lab/$second.config" "$config"
+    grep -Fxq "installation $id" "/restore/$id$audit"
+    if [[ $package == candidate && $id == "$second" ]]; then
+        grep -Fxq "runtime $id" "/restore/$id$volatile"
+        echo "Restore $id included the opted-in runtime log."
+    else
+        [[ ! -e /restore/$id$volatile && ! -L /restore/$id$volatile ]]
+        echo "Restore $id omitted the runtime log by default."
+    fi
     (cd "$restored" && sha256sum --quiet -c "/lab/$id.sha256")
     [[ $(readlink "$restored/link") == revision && "$restored/revision" -ef "$restored/hard" ]]
     [[ $(getfattr --only-values -n user.hb "$restored/revision") == proof ]]
@@ -147,7 +164,8 @@ if grep -qw hb_phase=upgrade /proc/cmdline; then
     for part in bin config data log webfrontend/htmlauth; do
         install -d -o loxberry -g loxberry -m 755 "$home/$part/plugins"
     done
-    mkdir -p "$(dirname "$map")" "$fixture"
+    mkdir -p "$(dirname "$map")" "$fixture" "$(dirname "$audit")" "$(dirname "$volatile")"
+    echo "Testing 1.2.6 -> $package"
     echo "/- $map --timeout=0" >/etc/auto.master
     echo "$target -fstype=cifs,guest,username=hbguest,vers=3.0,soft,noperm,file_mode=0666,dir_mode=0777 :$share" >"$map"
     install_package 1.2.6
@@ -161,8 +179,10 @@ if grep -qw hb_phase=upgrade /proc/cmdline; then
     setfattr -n user.hb -v proof "$fixture/revision"
     setfacl -m u:loxberry:r "$fixture/revision"
     exclusions=$'/usr\n/boot\n/lab\n/restore\n/var/log\n/var/lib/apt\n/var/lib/dpkg\n/var/tmp\n/var/spool\n/var/backups'
-    "$cli" save-config "$target" "$exclusions" false false 10 false daily 02:00 0 1 '*' 0 1 '' '' \
-        true full '' false '' true true true true portable-archive '{"policy":"local","overrides":{}}'
+    settings=(save-config "$target" "$exclusions" false false 10 false daily 02:00 0 1 '*' 0 1 '' ''
+        true full '' false '' true true true true portable-archive '{"policy":"local","overrides":{}}')
+    "$cli" "${settings[@]}"
+    jq -e '.include_runtime_logs==false' "$config"
     cp "$marker" /lab/marker
     backup "$first"
     for i in {1..10}; do
@@ -192,12 +212,21 @@ if grep -qw hb_phase=upgrade /proc/cmdline; then
             fi
             cp "$config" /lab/original.json
             jq -S 'del(.target_source,.target_majmin,.target_fstype)' "$config" >/lab/settings.json
-            install_package 1.2.7
+            install_package "$package"
             cmp "$config" /lab/original.json
         fi
         registered
         echo "Reconnect $i/10 passed."
     done
+    if [[ $package == candidate ]]; then
+        "$cli-sudo" "${settings[@]}" true
+        jq -e '.include_runtime_logs==true' "$config"
+        jq -S '.include_runtime_logs=true' /lab/settings.json >/tmp/enabled.json
+        cp /tmp/enabled.json /lab/settings.json
+        registered
+    else
+        jq -e '.include_runtime_logs==false' "$config"
+    fi
     backup "$second"
     sync
     request arm

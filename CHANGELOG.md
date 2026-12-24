@@ -9,6 +9,18 @@ Die LoxBerry-Pluginseite wird separat gepflegt.
 Restore-Funktionen sollten weiterhin zuerst in einer Test- oder Rescue-Umgebung
 validiert werden.
 
+## Unveröffentlicht auf develop
+
+- Beim Speichern am selben Zielpfad die Registrierung prüfen und bei
+  abweichender Freigabe oder fehlendem Marker unverändert lassen.
+- Flüchtige Diagnoseprotokolle standardmässig auslassen. Der Schalter
+  übermittelt jetzt sowohl die Aktivierung als auch die Deaktivierung.
+  Vorhandene Einstellungen bleiben beim Upgrade erhalten.
+- Verdeckte Netzwerkfreigaben aus der Zielauswahl entfernen.
+- [Erweiterte GitHub-Tests](docs/DEVELOP-1.2.7-VALIDATION.md) für Updates,
+  SMB-Ausfälle, Docker-Wiederanlauf und Offline-Wiederherstellung in QEMU.
+  Beide LoxBerry-Updatekanäle verweisen auf 1.2.6.
+
 ## [1.2.7-beta] - 2026-12-24
 
 - Der in [Issue #3](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/issues/3)

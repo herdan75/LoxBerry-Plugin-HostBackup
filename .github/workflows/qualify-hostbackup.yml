@@ -26,6 +26,8 @@ jobs:
               docker run --rm --network none --tmpfs /media/usb:rw,nosuid,nodev,noexec \
                 -v "$RUNNER_TEMP/hb:/bundles:ro" hostbackup-upgrades "$previous" "$build"
             done
+            docker run --rm --network none --tmpfs /media/usb:rw,nosuid,nodev,noexec \
+              -v "$RUNNER_TEMP/hb:/bundles:ro" hostbackup-upgrades 1.2.6 "$build" opted-in
           done
 
       - name: Recover a real stopped Docker container after SIGKILL
@@ -49,13 +51,25 @@ jobs:
         run: sudo env HOSTBACKUP_CIFS_STRESS=1 bash tests/extended/run.sh "$RUNNER_TEMP/hb/1.2.6.zip" "$RUNNER_TEMP/hb/1.2.7.zip" "$PWD/bin"
 
   vm:
+    strategy:
+      fail-fast: false
+      matrix:
+        bundle: [archived, candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Boot QEMU, upgrade 1.2.6 to the archived beta and restore after reset
+      - name: Boot QEMU, upgrade 1.2.6 and restore after a power cut
+        env:
+          BUNDLE: ${{ matrix.bundle }}
         run: |
           bash tests/qualification/releases.sh
-          sudo env HOSTBACKUP_VM_TEST=1 bash tests/vm/run.sh "$RUNNER_TEMP/hb/1.2.6.zip" "$RUNNER_TEMP/hb/1.2.7.zip"
+          inputs=("$RUNNER_TEMP/hb/1.2.6.zip" "$RUNNER_TEMP/hb/1.2.7.zip")
+          if [[ $BUNDLE == candidate ]]; then
+            bash package.sh
+            cp LoxBerryHostBackup_*.zip "$RUNNER_TEMP/hb/candidate.zip"
+            inputs+=("$RUNNER_TEMP/hb/candidate.zip")
+          fi
+          sudo env HOSTBACKUP_VM_TEST=1 bash tests/vm/run.sh "${inputs[@]}"
