@@ -431,6 +431,8 @@ Die Weboberfläche ist in die normale LoxBerry-Oberfläche eingebettet. Die
 LoxBerry-Kopfzeile mit Haus-Symbol und Menü bleibt sichtbar, sodass jederzeit
 zur LoxBerry-Administration gewechselt werden kann.
 
+[**Vorabversion 1.2.7-beta herunterladen**](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.7-beta/LoxBerryHostBackup_1.2.7.zip) · [Update-Hinweise](docs/RELEASE-1.2.7-beta.md)
+
 [**Stabile Version 1.2.6 herunterladen**](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.6/LoxBerryHostBackup_1.2.6.zip)
 
 Öffentliche Plugin-ZIPs direkt installieren, **nicht entpacken**.
@@ -1686,11 +1688,10 @@ Branch-Zuordnung für 1.2.7-beta
 - `main/release.cfg`: regulärer Updatekanal
 - `develop/prerelease.cfg`: Vorabkanal
 
-Ein Branch-Push veröffentlicht kein Release-ZIP. Bis die Prüfungen für den
-Tag `v1.2.7-beta` und den öffentlichen Download von `LoxBerryHostBackup_1.2.7.zip`
-abgeschlossen sind, bieten beide Kanäle 1.2.6 an. Danach wechselt nur der
-Vorabkanal auf 1.2.7.
-Die anschliessende Live-Abfrage beider Kanaldateien ist ein separater Nachweis.
+Der Vorabkanal bietet das geprüfte Installationspaket 1.2.7-beta an.
+Der reguläre Kanal bleibt auf dem stabilen Paket 1.2.6. Massgebend sind die
+entfernten Kanaldateien. Das unveränderte Vorabpaket enthält noch den Stand
+der Kanaldateien vor der Freigabe.
 Die in `plugin.cfg` hinterlegten Kanaladressen und frühere Release-Pakete
 bleiben unverändert. Die Wiki-/Pluginseite wird separat gepflegt.
 

@@ -87,8 +87,7 @@ jobs:
           path: LoxBerryHostBackup_*.zip
 
   release:
-    # One-time publication of the validated develop build, limited to this transition.
-    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.event.before == 'fdd1d3dc343fe49f7d241234369d296090185eb9' && github.event.head_commit.message == 'Show all active SMB targets and publish validated 1.2.7-beta')
+    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -101,21 +100,7 @@ jobs:
           name: LoxBerryHostBackup
           path: dist
 
-      - name: Publish validated 1.2.7-beta
-        if: github.ref == 'refs/heads/develop' && github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/develop" --jq .commit.sha)" = "$GITHUB_SHA"
-          test "$(unzip -p dist/LoxBerryHostBackup_1.2.7.zip bin/runtime-version)" = 1.2.7
-          gh release create v1.2.7-beta dist/LoxBerryHostBackup_1.2.7.zip \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title 'LoxBerry Host Backup 1.2.7-beta' \
-            --notes 'Vorabversion für LoxBerry. Korrigiert die Zielprüfung nach erneutem Einbinden von SMB-Freigaben (#3), übernimmt bestehende autofs-Ziele nach Prüfung und zeigt auch mehr als sechs Netzwerkfreigaben an. Das ZIP unverändert als Update installieren und «Nächstes Backup prüfen» ausführen. Der stabile Kanal bleibt auf 1.2.6. [Hinweise zum Update](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/blob/v1.2.7-beta/docs/RELEASE-1.2.7-beta.md).'
-
       - name: Upload release asset
-        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/LoxBerryHostBackup_*.zip

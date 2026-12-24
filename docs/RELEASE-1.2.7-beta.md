@@ -57,9 +57,19 @@ inaktiven Freigabe kann der Zielpfad weiterhin direkt eingegeben werden.
 
 Die LoxBerry-Pluginverwaltung erhält die numerische Version `1.2.7`.
 Das Paket zum Tag `v1.2.7-beta` heisst `LoxBerryHostBackup_1.2.7.zip`.
-Nach erfolgreicher Prüfung des öffentlichen Downloads wird die Vorabversion
-über `develop/prerelease.cfg` angeboten. Dafür in der Pluginverwaltung
-Vorabversionen zulassen und nach Updates suchen. Der reguläre Kanal bleibt
-auf 1.2.6.
+Die [Vorabversion](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta) ist über den Vorabkanal verfügbar. In der
+Pluginverwaltung Vorabversionen zulassen und nach Updates suchen.
+Für einen einmaligen Test das [Installations-ZIP](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/download/v1.2.7-beta/LoxBerryHostBackup_1.2.7.zip) unverändert laden.
+Der reguläre Kanal bleibt auf 1.2.6.
+
+## Prüfnachweis
+
+Der [GitHub-Prüflauf](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/51533325473)
+für `8204786e52ecdc16255f4413f0ad4066eb278438` umfasst Linux-, SMB-, Browser- und Pakettests. Das öffentlich
+heruntergeladene Paket wurde gegen die versionierten Dateien, die
+Laufzeitversion und die drei mitgelieferten Restic-Engines geprüft.
+Die Tests ersetzen keine Wiederherstellungsprobe auf der eigenen Hardware.
+
+SHA-256 des Installationspakets: `f1dbaedd17c861628660f7f0db061423979975089dbe8f17f979e623da684276`
 
 [Anleitung](../README.md) · [Versionsverlauf](../CHANGELOG.md)
