@@ -90,7 +90,11 @@ printf 'timeout = 25\ntries = 3\ninet4_only = on\n' >/lab/wgetrc
 export WGETRC=/lab/wgetrc
 printf 'connect-timeout = 20\nmax-time = 150\nretry = 2\nipv4\n' >/lab/.curlrc
 export CURL_HOME=/lab
-bash /lab/install.sh -t 4.0.1.7.1 > /lab/install.log 2>&1
+# Use the official installer's Git mode with the exact release tag.
+# This avoids reliance on the shared runner's anonymous release API quota.
+bash /lab/install.sh -b 4.0.1.7.1 > /lab/install.log 2>&1
+grep -Fxq af5adf3d75f5c7707e5f703a8ace0ff223e2653c /opt/loxberry/.git/HEAD
+mv /opt/loxberry/.git /lab/revision
 grep -Fq 'WE ARE DONE' /lab/install.log
 test -s /opt/loxberry/config/system/general.json
 # Keep this installation at the selected version during the reboot.

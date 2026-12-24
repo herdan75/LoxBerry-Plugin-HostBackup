@@ -11,7 +11,8 @@ Neustart des Rechners, auf dem beide virtuellen Maschinen laufen.
 ## Testaufbau
 
 - Auf dem offiziellen DietPi-Image für x86-64 durchläuft der Gast die
-  Erstinstallation. Der offizielle Installer installiert LoxBerry 4.0.1.7.1.
+  Erstinstallation. Der offizielle Installer verwendet das Git-Tag 4.0.1.7.1
+  von LoxBerry. Das Skript kontrolliert die Commit-ID dieses Tags.
   Nach dem Boot müssen LoxBerry, Apache und autofs aktiv sein.
 - Die LoxBerry-Pluginverwaltung installiert das geprüfte Original-ZIP
   von 1.2.6. Beim Update verwendet sie das ZIP aus dem getesteten Commit.
