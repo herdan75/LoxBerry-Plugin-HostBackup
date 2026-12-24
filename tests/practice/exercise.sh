@@ -14,7 +14,8 @@ target=/media/smb/10.0.2.2/LoxBerryBackup
 marker=$target/.loxberry-hostbackup-target
 first=20261224-110001
 second=20261224-110002
-trap 'echo "Failed in LoxBerry lab phase $1 at line $LINENO"; exit 1' ERR
+phase=$1
+trap 'echo "Failed in LoxBerry lab phase $phase at line $LINENO" >&2; exit 1' ERR
 systemctl is-active loxberry apache2 autofs
 for service in loxberry apache2 autofs; do systemctl is-active --quiet "$service"; done
 boot_id=$(cat /proc/sys/kernel/random/boot_id)
@@ -29,7 +30,17 @@ mounts() {
 }
 
 check_share() {
-    timeout 100 cmp /lab/share-token "$target/host-check"
+    # smbd can be healthy before the Linux CIFS client has reconnected.
+    # Retry only access errors. Never retry mismatching file contents.
+    local started=$SECONDS status
+    while true; do
+        if timeout 25 cmp /lab/share-token "$target/host-check"; then break; else status=$?; fi
+        [[ $status == 2 || $status == 124 ]] || return "$status"
+        (( SECONDS - started < 180 )) || return 1
+        echo "Waiting for the guest CIFS connection. No manual mount or plugin changes."
+        sleep 5
+    done
+    echo "Guest can read the same SMB test file after $(( SECONDS - started )) s"
     timeout 30 cmp /lab/marker "$marker"
     mounts
     mounts | grep -Eq '^cifs [0-9]+ [0-9]+:[0-9]+ //10\.0\.2\.2/LoxBerryBackup$'
@@ -77,6 +88,7 @@ restore() {
 registered() {
     check_cli target-info
     check_cli preflight-backup
+    jq '{target_mountpoint,target_source,target_fstype,target_majmin,include_runtime_logs}' "$config"
     jq -e --arg mount "$target" '.target_source=="//10.0.2.2/LoxBerryBackup"
         and .target_mountpoint==$mount and .target_fstype=="cifs"
         and .target_majmin=="" and .include_runtime_logs==false' "$config" >/dev/null
@@ -97,14 +109,12 @@ case $1 in
         ln -s version "$fixture/link"
         setfattr -n user.hostbackup -v test "$fixture/version"
         setfacl -m u:loxberry:r "$fixture/version"
-        # Keep the real LoxBerry installation and its data. Exclude the lab,
-        # OS packages and frequently changing distro state on this small disk.
-        exclusions=$'/usr\n/boot\n/lab\n/restore\n/var/log\n/var/lib/apt\n/var/lib/dpkg\n/var/tmp\n/var/spool\n/var/backups'
+        # Keep OS and LoxBerry files, exclude the lab and changing distro state.
+        exclusions=$'/lab\n/restore\n/var/log\n/var/lib/apt\n/var/lib/dpkg\n/var/tmp\n/var/spool\n/var/backups'
         "$cli" save-config "$target" "$exclusions" false false 10 false daily 02:00 0 1 '*' 0 1 '' '' \
             true full '' false '' true true true true portable-archive '{"policy":"local","overrides":{}}'
         cp "$marker" /lab/marker
         check_share
-        mounts >/lab/mounts
         jq '{target_mountpoint,target_source,target_fstype,target_majmin,include_runtime_logs}' "$config"
         jq -S 'del(.target_source,.target_fstype,.target_majmin)' "$config" > /lab/unchanged.json
         check_cli preflight-backup
@@ -115,10 +125,10 @@ case $1 in
         check_share
         sha256sum -c "/lab/$first.sha256"
         "$cli" preflight-backup > /lab/native.json
-        echo "Unmodified 1.2.6 immediately after Ubuntu reboot: $(jq -r '.status' /lab/native.json)"
+        echo "Unmodified 1.2.6 after native CIFS reconnect: $(jq -r '.status' /lab/native.json)"
         # Server reboots may reconnect in place. Test a true automount expiry
         # separately, without editing any part of the old registration.
-        if cmp -s /lab/mounts <(mounts); then
+        if [[ $(jq -r .status /lab/native.json) == ok ]]; then
             echo "Kernel retained mounts. Now separately remounting via LoxBerry autofs."
             systemctl stop autofs
             for pad in {1..5}; do
@@ -129,6 +139,7 @@ case $1 in
             check_share
         fi
         "$cli" preflight-backup >/lab/remount.json
+        echo "Preflight after remount: $(jq -r .status /lab/remount.json)"
         if [[ $(jq -r .target_fstype "$config") == autofs ]]; then
             jq -e '.status=="error"' /lab/remount.json >/dev/null
             grep -Fq 'Backup target device identity changed.' /lab/remount.json

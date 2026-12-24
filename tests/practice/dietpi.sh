@@ -36,7 +36,7 @@ prepare() {
     ssh-keygen -q -t ed25519 -N '' -f key
     qemu-img convert -f qcow2 -O raw dietpi.qcow2 root.img
     truncate -s 12G root.img
-    truncate -s 5G restore.ext4
+    truncate -s 16G restore.ext4
     mkfs.ext4 -q -F -L HB_RESTORE restore.ext4
     trap detach EXIT
     loopdev=$(losetup --find --show --partscan root.img)

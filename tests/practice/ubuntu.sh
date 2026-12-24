@@ -55,7 +55,7 @@ launch() {
         "$url" -o "$vm/$image"
     printf '%s  %s\n' "$sha" "$vm/$image" | sha256sum -c -
     qemu-img resize -f qcow2 "$vm/$image" 8G
-    truncate -s 6G "$vm/volume.ext4"
+    truncate -s 24G "$vm/volume.ext4"
     mkfs.ext4 -q -F -L HOSTBACKUP "$vm/volume.ext4"
     blkid -s UUID -o value "$vm/volume.ext4" > "$vm/volume.uuid"
     ssh-keygen -q -t ed25519 -N '' -f "$vm/id"
