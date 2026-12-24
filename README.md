@@ -2,12 +2,22 @@
 
 **Stabile Version: 1.2.6 vom 10.12.2026.**
 
+**Vorabversion auf `develop`** · [1.2.7-beta vom 24.12.2026](docs/RELEASE-1.2.7-beta.md)
+
 Dateibasiertes Host-Backup und Restore für LoxBerry, Docker und Linux-Dienste:
 lokale und portable NAS-Sicherungen, Vollbackups, platzsparende Sicherungsstände,
 Zeitplanung, Datenquellenauswahl und Integritätsprüfung.
 
 [Download und Update](#installation) · [Release Notes 1.2.6](docs/RELEASE-1.2.6.md) ·
 [Versionsverlauf](CHANGELOG.md)
+
+## Neu in 1.2.7-beta
+
+Die Vorprüfung erkennt eine per `autofs` eingebundene SMB-Freigabe auch nach
+einem erneuten Einhängen wieder. Eine geänderte Gerätenummer allein löst bei
+diesem Ziel keinen Fehler mehr aus. Für bestehende Ziele aus 1.2.6 zuerst
+**Nächstes Backup prüfen** ausführen. Die Einstellungen müssen dafür nicht
+erneut gespeichert werden. [Hinweise zur Übernahme](docs/RELEASE-1.2.7-beta.md)
 
 ## Neu in 1.2.6
 
@@ -615,6 +625,13 @@ werden Marker, Mountpoint, Quelle und Dateisystem erneut geprüft. Dadurch wird
 ein nicht eingehängtes NAS nicht unbemerkt durch das gleichnamige lokale
 Verzeichnis ersetzt. Benutzerdefinierte Ziele auf dem Root-Dateisystem sind
 standardmässig gesperrt.
+
+**Ab 1.2.7-beta** öffnet Host Backup das Zielverzeichnis, um die automatische
+Einbindung auszulösen. Über die Mount-ID des geöffneten Verzeichnisses ermittelt
+das Plugin die tatsächlich verwendete Freigabe. Hat 1.2.6 nur die `autofs`-Map
+gespeichert, übernimmt das Plugin die CIFS-/SMB3-Freigabe automatisch, wenn
+Mountpoint, Map und Marker übereinstimmen. Bei fehlender Freigabe bricht die
+Prüfung ab. Die Gerätekennung lokaler Datenträger wird weiterhin geprüft.
 
 Wenn der Backup-Datenträger noch andere alte Backups, Images oder Archivdaten
 enthält, sollten diese zusätzlich ausgeschlossen werden.
@@ -1658,10 +1675,10 @@ Repository:
 https://github.com/herdan75/LoxBerry-Plugin-HostBackup
 ```
 
-Branch-Zuordnung bei Freigabe von 1.2.6:
+Branch-Zuordnung für 1.2.7-beta
 
 - `main`: stabiler Stand 1.2.6
-- `develop`: derselbe Ausgangsstand für die weitere Entwicklung
+- `develop`: Vorabversion 1.2.7-beta
 - `pre-develop`: älterer Referenzstand; unverändert
 
 Öffentliche Update-Dateien und Freigabereihenfolge:
@@ -1669,9 +1686,10 @@ Branch-Zuordnung bei Freigabe von 1.2.6:
 - `main/release.cfg`: regulärer Updatekanal
 - `develop/prerelease.cfg`: Vorabkanal
 
-Ein Branch-Push veröffentlicht kein Release-ZIP. Erst nach erfolgreicher
-Tag-Pipeline und Prüfung des öffentlichen ZIPs werden beide Kanäle auf das
-stabile Paket `LoxBerryHostBackup_1.2.6.zip` unter Tag `v1.2.6` umgestellt.
+Ein Branch-Push veröffentlicht kein Release-ZIP. Bis die Prüfungen für den
+Tag `v1.2.7-beta` und den öffentlichen Download von `LoxBerryHostBackup_1.2.7.zip`
+abgeschlossen sind, bieten beide Kanäle 1.2.6 an. Danach wechselt nur der
+Vorabkanal auf 1.2.7.
 Die anschliessende Live-Abfrage beider Kanaldateien ist ein separater Nachweis.
 Die in `plugin.cfg` hinterlegten Kanaladressen und frühere Release-Pakete
 bleiben unverändert. Die Wiki-/Pluginseite wird separat gepflegt.

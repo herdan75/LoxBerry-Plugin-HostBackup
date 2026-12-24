@@ -147,21 +147,14 @@ def diagnostic(value):
 def mount_identity(path):
     if os.name != "posix":
         fail("Repository-Laufzeit wird nur unter Linux unterstuetzt.")
-    executable = next((value for value in ("/usr/bin/findmnt", "/bin/findmnt") if os.path.isfile(value)), None)
-    if executable is None:
-        fail("findmnt fehlt; Mount-Identitaet kann nicht sicher geprueft werden.")
-    result = subprocess.run([executable, "--json", "-T", str(path), "-o", "TARGET,SOURCE,FSTYPE"],
-                            capture_output=True, env=clean_environment(), check=False, timeout=30)
+    spec = importlib.util.spec_from_file_location("hostbackup_target", Path(__file__).with_name("hostbackup-target.py"))
+    target = importlib.util.module_from_spec(spec)
     try:
-        rows = json.loads(result.stdout)["filesystems"]
-        identity = {key: rows[0][key] for key in ("target", "source", "fstype")}
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise RepositoryError("Mount-Identitaet konnte nicht ermittelt werden.") from exc
-    if result.returncode or any(not isinstance(value, str) or not value for value in identity.values()):
-        fail("Mount-Identitaet ist unvollstaendig.")
-    if identity["fstype"] == "autofs":
-        fail("Automount-Ziel muss vor Repository-Zugriff tatsaechlich eingebunden sein.")
-    return identity
+        spec.loader.exec_module(target)
+        row, _ = target.resolve_mount(path)
+        return {key: row[key] for key in ("target", "source", "fstype")}
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        raise RepositoryError("Mount-Identitaet konnte nicht sicher ermittelt werden.") from exc
 
 
 def trusted_engine():

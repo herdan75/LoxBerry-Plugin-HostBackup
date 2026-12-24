@@ -269,48 +269,47 @@ REGISTERED_MAJMIN=""
 
 prepare_target_registration() {
   local configured="$1"
-  local root probe marker_file tmp_marker
+  local root probe marker_file tmp_marker identity
+  REGISTERED_MARKER=""
   if [ -n "$configured" ]; then
     root="$(canonicalize_path "$configured")" || { echo "Backup-Ziel muss ein absoluter Pfad sein." >&2; return 1; }
   else
     root="$(canonicalize_path "$LBP_DATADIR/backups")"
   fi
-  require_allowed_backup_root "$root"
+  require_allowed_backup_root "$root" || return 1
   if path_has_symlink_component "$root"; then
     echo "Backup-Ziel darf keine symbolischen Pfadkomponenten enthalten: $root" >&2
     return 1
   fi
 
   probe="$(nearest_existing_path "$root")"
-  REGISTERED_MOUNTPOINT="$(findmnt -rn -T "$probe" -o TARGET 2>/dev/null | sed -n '1p')"
-  REGISTERED_SOURCE="$(findmnt -rn -T "$probe" -o SOURCE 2>/dev/null | sed -n '1p')"
-  REGISTERED_FSTYPE="$(findmnt -rn -T "$probe" -o FSTYPE 2>/dev/null | sed -n '1p')"
-  REGISTERED_MAJMIN="$(findmnt -rn -T "$probe" -o MAJ:MIN 2>/dev/null | sed -n '1p')"
-  [ -n "$REGISTERED_MOUNTPOINT" ] && [ -n "$REGISTERED_SOURCE" ] && [ -n "$REGISTERED_FSTYPE" ] || {
-    echo "Mount-Identitaet des Backup-Ziels konnte nicht bestimmt werden." >&2
-    return 1
-  }
-  case "$REGISTERED_FSTYPE" in
-    cifs|smb3|nfs|nfs4|fuse.sshfs|sshfs|curlftpfs|fuse|fuseblk) REGISTERED_MAJMIN="" ;;
-  esac
+  identity="$(current_mount_value "$probe" IDENTITY)" || return 1
+  read -r REGISTERED_MOUNTPOINT REGISTERED_SOURCE REGISTERED_FSTYPE REGISTERED_MAJMIN _ <<< "$identity"
+  [ -n "$REGISTERED_MAJMIN" ] && [ "$REGISTERED_FSTYPE" != autofs ] || return 1
+  REGISTERED_MAJMIN="$(backup_target_device_id "$REGISTERED_FSTYPE" "$REGISTERED_MAJMIN")"
 
   if [ -n "$configured" ] && [ "$REGISTERED_MOUNTPOINT" = "/" ] && [ "${HOSTBACKUP_ALLOW_ROOTFS_TARGET:-0}" != "1" ]; then
     echo "Ein benutzerdefiniertes Backup-Ziel auf dem Root-Dateisystem ist gesperrt. Bitte ein separat eingebundenes Laufwerk oder eine Netzfreigabe verwenden." >&2
     return 1
   fi
 
-  mkdir -p -- "$root"
+  mkdir -p -- "$root" || return 1
   [ -d "$root" ] && [ ! -L "$root" ] || { echo "Backup-Ziel ist kein sicheres Verzeichnis." >&2; return 1; }
+  [ "$(current_mount_value "$root" IDENTITY)" = "$identity" ] || {
+    echo "Mount-Identitaet hat sich beim Registrieren geaendert." >&2; return 1
+  }
   marker_file="$root/$TARGET_MARKER_NAME"
-  if [ -r "$marker_file" ] && [ ! -L "$marker_file" ]; then
-    REGISTERED_MARKER="$(tr -d '\r\n' < "$marker_file")"
-  fi
-  if [ -z "$REGISTERED_MARKER" ]; then
-    REGISTERED_MARKER="$(new_marker_token)"
+  [ ! -L "$marker_file" ] || return 1
+  if [ -e "$marker_file" ]; then
+    [ -f "$marker_file" ] && [ -r "$marker_file" ] || return 1
+    REGISTERED_MARKER="$(tr -d '\r\n' < "$marker_file")" || return 1
+    [ -n "$REGISTERED_MARKER" ] || return 1
+  else
+    REGISTERED_MARKER="$(new_marker_token)" || return 1
     tmp_marker="$root/.$TARGET_MARKER_NAME.$$"
-    ( umask 077; printf '%s\n' "$REGISTERED_MARKER" > "$tmp_marker" )
+    ( umask 077; set -C; printf '%s\n' "$REGISTERED_MARKER" > "$tmp_marker" ) || return 1
     chmod 600 "$tmp_marker" 2>/dev/null || true
-    mv -fT -- "$tmp_marker" "$marker_file"
+    mv -fT -- "$tmp_marker" "$marker_file" || return 1
   fi
   REGISTERED_ROOT="$root"
 }
@@ -353,7 +352,7 @@ save_config() {
   if [ -n "$source_selection" ]; then
     source_selection="$(python3 "$LBP_BINDIR/hostbackup-sources.py" validate --selection "$source_selection")" || return 18
   fi
-  prepare_target_registration "$backup_root"
+  prepare_target_registration "$backup_root" || return 1
   [ -n "$backup_root" ] && backup_root="$REGISTERED_ROOT"
 
   [ ! -L "$CONFIG_FILE.lock" ] || { echo "Unsafe configuration lock symlink." >&2; return 13; }
@@ -528,32 +527,57 @@ require_allowed_backup_root() {
 
 current_mount_value() {
   local root="$1" column="$2"
-  findmnt -rn -T "$root" -o "$column" 2>/dev/null | sed -n '1p'
+  python3 -I "$LBP_BINDIR/hostbackup-target.py" "$root" "$column"
+}
+
+backup_target_device_id() {
+  # Mount-local numbers are not persistent IDs for network / virtual mounts.
+  case "$1" in
+    autofs|cifs|smb3|nfs|nfs4|fuse.sshfs|sshfs|curlftpfs|fuse|fuseblk) return 0 ;;
+    *) printf '%s' "$2" ;;
+  esac
 }
 
 migrate_target_registration() {
   local root="$1" configured
   [ "$(id -u)" -eq 0 ] || return 1
-  acquire_operation_lock exclusive
-  configured="$(json_get_string backup_root)"
-  prepare_target_registration "$configured"
+  acquire_operation_lock exclusive || return 1
+  configured="$(json_get_string backup_root)" || return 1
+  prepare_target_registration "$configured" || return 1
   [ "$REGISTERED_ROOT" = "$root" ] || return 1
+  persist_target_registration "$configured" "$REGISTERED_MARKER" "$REGISTERED_MOUNTPOINT" "$REGISTERED_SOURCE" "$REGISTERED_FSTYPE" "$REGISTERED_MAJMIN"
+}
+
+persist_target_registration() {
+  # A preflight may hold a shared operation lock. Compare the previous identity
+  # under the config lock before updating just the registration fields.
   [ ! -L "$CONFIG_FILE.lock" ] || { echo "Unsafe configuration lock symlink." >&2; return 13; }
   perl -MJSON::PP -MFile::Basename=dirname -MFile::Temp=tempfile -MFcntl=:DEFAULT,:flock -MIO::Handle -e '
-    my ($file, $marker, $mountpoint, $source, $fstype, $majmin) = @ARGV;
+    my ($file, $root, $marker, $mountpoint, $source, $fstype, $majmin, $old_map) = @ARGV;
     sysopen(my $lock, "$file.lock", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0600) or die $!;
     flock($lock, LOCK_EX) or die $!;
     open my $in, "<", $file or die $!;
     local $/;
     my $cfg = decode_json(<$in>);
     close $in;
-    $cfg->{metadata_mode} ||= "native-strict";
+    my $changed = "Backup target configuration changed during migration.\\n";
+    die $changed unless ($cfg->{backup_root} // "") eq $root;
+    if (defined $old_map) {
+      die $changed unless ($cfg->{target_marker} // "") eq $marker
+        && ($cfg->{target_mountpoint} // "") eq $mountpoint;
+      # Another reader may already have completed the identical upgrade.
+      exit 0 if ($cfg->{target_fstype} // "") eq $fstype && ($cfg->{target_source} // "") eq $source;
+      die $changed unless ($cfg->{target_fstype} // "") eq "autofs" && ($cfg->{target_source} // "") eq $old_map;
+    } else {
+      die $changed if length($cfg->{target_marker} // "");
+      $cfg->{metadata_mode} ||= "native-strict";
+      $cfg->{import_max_size_mb} ||= 65536;
+    }
     $cfg->{target_marker} = $marker;
     $cfg->{target_mountpoint} = $mountpoint;
     $cfg->{target_source} = $source;
     $cfg->{target_fstype} = $fstype;
     $cfg->{target_majmin} = $majmin;
-    $cfg->{import_max_size_mb} ||= 65536;
     my ($out, $tmp) = tempfile(".config-migrate-XXXXXX", DIR => dirname($file), UNLINK => 0);
     chmod 0600, $tmp;
     print $out JSON::PP->new->ascii->pretty->canonical->encode($cfg) or die $!;
@@ -561,13 +585,14 @@ migrate_target_registration() {
     $out->sync or die $!;
     close $out or die $!;
     rename $tmp, $file or die $!;
-  ' "$CONFIG_FILE" "$REGISTERED_MARKER" "$REGISTERED_MOUNTPOINT" "$REGISTERED_SOURCE" "$REGISTERED_FSTYPE" "$REGISTERED_MAJMIN"
+  ' "$CONFIG_FILE" "$@"
 }
 
 verify_backup_target() {
   local root="$1" require_write="${2:-false}"
   local expected_marker expected_mountpoint expected_source expected_fstype expected_majmin actual marker_file
-  require_allowed_backup_root "$root"
+  local identity mountpoint source fstype majmin auto_source
+  require_allowed_backup_root "$root" || return 14
   [ -d "$root" ] && [ ! -L "$root" ] || { echo "Backup target is missing or unsafe: $root" >&2; return 14; }
   expected_marker="$(json_get_string target_marker)"
   expected_mountpoint="$(json_get_string target_mountpoint)"
@@ -587,18 +612,30 @@ verify_backup_target() {
   [ -f "$marker_file" ] && [ ! -L "$marker_file" ] || { echo "Backup target marker is missing." >&2; return 14; }
   actual="$(tr -d '\r\n' < "$marker_file")"
   [ "$actual" = "$expected_marker" ] || { echo "Backup target marker does not match the registered target." >&2; return 14; }
-  actual="$(current_mount_value "$root" TARGET)"
-  [ -n "$expected_mountpoint" ] && [ "$actual" = "$expected_mountpoint" ] || { echo "Backup target mountpoint changed or is not mounted." >&2; return 14; }
-  actual="$(current_mount_value "$root" SOURCE)"
-  [ -n "$expected_source" ] && [ "$actual" = "$expected_source" ] || { echo "Backup target source changed or is not mounted." >&2; return 14; }
-  actual="$(current_mount_value "$root" FSTYPE)"
-  [ -n "$expected_fstype" ] && [ "$actual" = "$expected_fstype" ] || { echo "Backup target filesystem changed." >&2; return 14; }
-  if [ -n "$expected_majmin" ]; then
-    actual="$(current_mount_value "$root" 'MAJ:MIN')"
-    [ "$actual" = "$expected_majmin" ] || { echo "Backup target device identity changed." >&2; return 14; }
-  fi
+  identity="$(current_mount_value "$root" IDENTITY)" || return 14
+  read -r mountpoint source fstype majmin auto_source <<< "$identity"
+  [ -n "$expected_mountpoint" ] && [ "$mountpoint" = "$expected_mountpoint" ] || { echo "Backup target mountpoint changed or is not mounted." >&2; return 14; }
+  [ -n "$source" ] && [ -n "$expected_source" ] && [ -n "$majmin" ] || { echo "Backup target identity incomplete." >&2; return 14; }
   if [ "$require_write" = "true" ]; then
     [ -w "$root" ] || { echo "Backup target is not writable." >&2; return 14; }
+  fi
+  if [ "$expected_fstype" = autofs ]; then
+    # 1.2.6 registered the map, not the share. Only upgrade the SMB mount
+    # directly above that same map, after checking its original marker.
+    [ "$auto_source" != "-" ] && [ "$auto_source" = "$expected_source" ] &&
+      { [ "$fstype" = cifs ] || [ "$fstype" = smb3 ]; } || {
+        echo "Backup target automount or SMB share changed or is not mounted." >&2; return 14
+      }
+    if [ "${3:-}" != existing-only ]; then
+      persist_target_registration "$root" "$expected_marker" "$mountpoint" "$source" "$fstype" "" "$expected_source" || return 14
+    fi
+    return 0
+  fi
+  [ "$source" = "$expected_source" ] || { echo "Backup target source changed or is not mounted." >&2; return 14; }
+  [ -n "$expected_fstype" ] && [ "$fstype" = "$expected_fstype" ] || { echo "Backup target filesystem changed." >&2; return 14; }
+  expected_majmin="$(backup_target_device_id "$fstype" "$expected_majmin")"
+  if [ -n "$expected_majmin" ] && [ "$majmin" != "$expected_majmin" ]; then
+    echo "Backup target device identity changed." >&2; return 14
   fi
 }
 
@@ -777,16 +814,15 @@ EOF
 
   root="$(backup_root)"
   probe="$root"
-  fs_type="$(current_mount_value "$probe" FSTYPE)" || fs_type=""
-  source="$(current_mount_value "$probe" SOURCE)" || source=""
-  mountpoint="$(current_mount_value "$probe" TARGET)" || mountpoint=""
-  majmin="$(current_mount_value "$probe" 'MAJ:MIN')" || majmin=""
+  local identity
+  identity="$(current_mount_value "$probe" IDENTITY 2>/dev/null)" || identity=""
+  read -r mountpoint source fs_type majmin _ <<< "$identity"
   available_mb="$(backup_available_mb "$probe")" || available_mb=null
   [ -n "$fs_type" ] || fs_type="unknown"
   [ -n "$source" ] || source="unknown"
 
   linux_fs=false
-  if printf '%s\n' "$fs_type" | grep -Eq '^(ext2|ext3|ext4|xfs|btrfs)$'; then
+  if [[ "$fs_type" =~ ^(ext2|ext3|ext4|xfs|btrfs)$ ]]; then
     linux_fs=true
   fi
 
@@ -3192,7 +3228,7 @@ preflight_backup() {
     inode_informational=true
     notices+=("Hinweis: Freie Inodes sind $inode_check_value. Die Inode-Verfuegbarkeit kann nicht vorab geprueft werden; die anderen Ziel- und Speicherpruefungen bleiben aktiv.")
   fi
-  fs_type="$(current_mount_value "$root" FSTYPE)" || fs_type=""
+  fs_type="$(current_mount_value "$root" FSTYPE 2>/dev/null)" || fs_type=""
   full_baseline_required=false
   baseline_estimate_mb=0
   baseline_required_mb=0

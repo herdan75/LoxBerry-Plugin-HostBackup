@@ -85,7 +85,8 @@ class InstallHookTests(unittest.TestCase):
             with self.subTest(source=name):
                 source = (ROOT / name).read_text(encoding="utf-8")
                 if name == "postroot.sh":
-                    for helper in ("hostbackup-sources.py", "hostbackup-runtime-policy.py", "hostbackup-watchdog.py",
+                    for helper in ("hostbackup-sources.py", "hostbackup-target.py",
+                                   "hostbackup-runtime-policy.py", "hostbackup-watchdog.py",
                                    "hostbackup-tar.py", "hostbackup-tar-headers.py", "hostbackup-progress.py"):
                         required_token = ' "$SOURCE_BIN/' + helper + '"'
                         self.assertEqual(source.count(required_token), 1)
@@ -156,7 +157,8 @@ class InstallHookTests(unittest.TestCase):
     def test_postroot_requires_complete_source_policy_before_runtime_activation(self) -> None:
         required_check = POSTROOT.index('for required_file in ')
         required_end = POSTROOT.index('\ndone', required_check)
-        for helper in ('hostbackup-sources.py', 'hostbackup-runtime-policy.py', 'hostbackup-watchdog.py',
+        for helper in ('hostbackup-sources.py', 'hostbackup-target.py',
+                       'hostbackup-runtime-policy.py', 'hostbackup-watchdog.py',
                        'hostbackup-tar.py', 'hostbackup-tar-headers.py', 'hostbackup-progress.py'):
             self.assertIn('"$SOURCE_BIN/' + helper + '"', POSTROOT[required_check:required_end])
         self.assertLess(required_end, POSTROOT.index('mv -fT -- "$pointer" "$TRUST_ROOT/current"'))
@@ -276,10 +278,17 @@ class InstallHookTests(unittest.TestCase):
         self.assertIn(f"/releases/download/v{version}/LoxBerryHostBackup_{version}.zip", README)
         self.assertNotIn(f"VERSION={version}-beta", PLUGIN_CFG)
 
-    def test_stable_1_2_6_keeps_beta_evidence_and_uses_numeric_package_version(self) -> None:
+    def test_beta_1_2_7_uses_numeric_package_version(self) -> None:
         plugin = configparser.ConfigParser()
         plugin.read_string(PLUGIN_CFG)
-        self.assertEqual(plugin["PLUGIN"]["VERSION"], "1.2.6")
+        self.assertEqual(plugin["PLUGIN"]["VERSION"], "1.2.7")
+        notes = (ROOT / "docs" / "RELEASE-1.2.7-beta.md").read_text(encoding="utf-8")
+        self.assertIn("v1.2.7-beta", notes)
+        self.assertIn("LoxBerryHostBackup_1.2.7.zip", notes)
+        self.assertIn("## [1.2.7-beta]", CHANGELOG)
+        self.assertIn("docs/RELEASE-1.2.7-beta.md", README)
+
+    def test_stable_1_2_6_keeps_beta_evidence(self) -> None:
         release_notes = (ROOT / "docs" / "RELEASE-1.2.6.md").read_text(encoding="utf-8")
         self.assertIn("10.12.2026", release_notes)
         self.assertIn("v1.2.6/LoxBerryHostBackup_1.2.6.zip", release_notes)
@@ -475,7 +484,8 @@ for action in (lambda: p.write_text('injected'), lambda: p.unlink(),
         # A new shared source-policy dependency must be present before an
         # interrupted/partial platform copy can replace the working runtime.
         # Exercise every missing module against the actual POSTROOT hook.
-        for number, missing in enumerate(("hostbackup-sources.py", "hostbackup-runtime-policy.py", "hostbackup-watchdog.py",
+        for number, missing in enumerate(("hostbackup-sources.py", "hostbackup-target.py",
+                                          "hostbackup-runtime-policy.py", "hostbackup-watchdog.py",
                                           "hostbackup-tar.py", "hostbackup-tar-headers.py", "hostbackup-progress.py")):
             active = (trusted / "current").resolve()
             saved_config = config.read_bytes()

@@ -130,6 +130,9 @@ PY
 mount -t cifs //127.0.0.1/probe "$mount_dir" \
   -o "guest,username=hostbackup-fixture-guest,vers=3.0,port=$port,nounix,noacl,noperm,uid=12345,gid=12345,forceuid,forcegid,file_mode=0666,dir_mode=0777,cache=none"
 mountpoint -q -- "$mount_dir"
+if [ -d /run/systemd/system ]; then
+  python3 "$repo_dir/tests/check-autofs-cifs.py" "$mount_dir"
+fi
 
 # Prove the kernel mount has the intended restrictive semantics, rather than
 # accepting an unrelated helper failure as a successful regression test.

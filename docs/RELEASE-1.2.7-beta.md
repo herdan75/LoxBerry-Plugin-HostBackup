@@ -1,0 +1,56 @@
+# LoxBerry Host Backup 1.2.7-beta · 24.12.2026
+
+Diese Vorabversion korrigiert die Zielprüfung bei automatisch eingebundenen
+SMB-Freigaben. In [Issue #3](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/issues/3)
+brach die Vorprüfung nach einem Neustart des SMB-Servers mit
+`Backup target device identity changed.` ab, obwohl dieselbe Freigabe wieder
+erreichbar war.
+
+## Update von 1.2.6
+
+1. Laufende Aufgaben abschliessen lassen und die Einstellungen exportieren.
+   Das Update über die bestehende Installation ausführen. Die vorhandenen
+   Sicherungen und die Markerdatei am Ziel beibehalten.
+2. Bei erreichbarer Freigabe **Nächstes Backup prüfen** wählen. Erneutes
+   Speichern der Einstellungen ist für die Übernahme nicht erforderlich.
+3. Ein manuelles Backup durchführen und den neuen Sicherungsstand auf der
+   vorgesehenen Freigabe kontrollieren. Nach einer erneuten Einbindung der
+   Freigabe die Vorprüfung wiederholen.
+
+Wenn die Prüfung weiterhin fehlschlägt, zuerst die SMB-Freigabe, die
+`autofs`-Zuordnung und die vorhandene Markerdatei kontrollieren. Ein erneutes
+Speichern könnte ein anderes Ziel registrieren.
+
+## So erkennt das Plugin die Freigabe
+
+Beim Öffnen des Verzeichnisses löst Host Backup die automatische Einbindung
+aus. Die Mount-ID des geöffneten Verzeichnisses zeigt, welches Dateisystem
+Linux für den Zugriff verwendet. So kann das Plugin die SMB-Quelle auch dann
+ermitteln, wenn `autofs` und CIFS am selben Pfad eingetragen sind.
+
+Hat 1.2.6 die `autofs`-Map als Quelle gespeichert, übernimmt Host Backup die
+aktive CIFS-/SMB3-Freigabe nur bei passendem Mountpoint, gleicher Map und
+übereinstimmendem Marker. Danach wird die konkrete Freigabe geprüft. Fehlt
+der Daten-Mount, bricht die Prüfung ab, damit das Backup nicht versehentlich
+in einem lokalen Verzeichnis landet.
+
+Eine bei der erneuten Einbindung geänderte Gerätekennung (`MAJ:MIN`) führt
+bei dynamischen Zielen auch mit alten Einstellungen zu keinem Fehlalarm mehr.
+Die Geräteprüfung für lokale Datenträger bleibt bestehen.
+
+Bei der LoxBerry-Standardmap muss die SMB-Quelle zudem zum Server und zur
+Freigabe im Pfad unter `/media/smb` passen. Kann das Plugin eine alte
+`autofs`-Zuordnung nicht eindeutig einer SMB-Freigabe zuordnen, bleibt die
+Konfiguration unverändert. Andere frühere `autofs`-Ziele erst nach Kontrolle
+des eingebundenen Datenträgers neu registrieren.
+
+## Paket und Updatekanäle
+
+Die LoxBerry-Pluginverwaltung erhält die numerische Version `1.2.7`.
+Das Paket zum Tag `v1.2.7-beta` heisst `LoxBerryHostBackup_1.2.7.zip`.
+Nach erfolgreicher Prüfung des öffentlichen Downloads wird die Vorabversion
+über `develop/prerelease.cfg` angeboten. Dafür in der Pluginverwaltung
+Vorabversionen zulassen und nach Updates suchen. Der reguläre Kanal bleibt
+auf 1.2.6.
+
+[Anleitung](../README.md) · [Versionsverlauf](../CHANGELOG.md)

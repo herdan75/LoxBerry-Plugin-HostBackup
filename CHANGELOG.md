@@ -9,6 +9,21 @@ Die LoxBerry-Pluginseite wird separat gepflegt.
 Restore-Funktionen sollten weiterhin zuerst in einer Test- oder Rescue-Umgebung
 validiert werden.
 
+## [1.2.7-beta] - 2026-12-24
+
+- Der in [Issue #3](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/issues/3)
+  gemeldete Fehlalarm `Backup target device identity changed.` nach erneutem
+  Einhängen einer SMB-Freigabe ist behoben. Host Backup aktiviert `autofs` durch
+  Öffnen des Verzeichnisses und ermittelt die Freigabe über die Mount-ID des Kernels.
+- Bei dynamischen Zielen entfällt der Vergleich flüchtiger `MAJ:MIN`-Werte
+  auch für bestehende Registrierungen. Bei gleichem Mountpoint, gleicher
+  `autofs`-Map und passendem Marker wird eine frühere `autofs`-Registrierung
+  automatisch auf die aktive CIFS-/SMB3-Freigabe umgestellt. Fehlt die
+  Freigabe, bricht die Prüfung ab. Lokale Gerätekennungen werden weiter geprüft.
+- Interne Pluginversion `1.2.7`, Tag `v1.2.7-beta`, Paket
+  `LoxBerryHostBackup_1.2.7.zip`. Der reguläre Kanal bleibt auf 1.2.6.
+  [Release Notes](docs/RELEASE-1.2.7-beta.md)
+
 ## [1.2.6] - 2026-12-10
 
 - Stabile Freigabe der veröffentlichten `1.2.6-beta` vom 29.11.2026 ohne

@@ -70,7 +70,7 @@ class EngineTests(unittest.TestCase):
         with zipfile.ZipFile(path) as archive:
             names = archive.namelist()
             for required in ('plugin.cfg', 'postroot.sh', 'bin/hostbackup-engine.py', 'bin/hostbackup-repository.py',
-                             'bin/hostbackup-copy-diagnostics.py',
+                             'bin/hostbackup-copy-diagnostics.py', 'bin/hostbackup-target.py',
                              'bin/hostbackup-runtime-policy.py',
                              'bin/hostbackup-watchdog.py',
                              'bin/hostbackup-tar.py', 'bin/hostbackup-tar-headers.py', 'bin/hostbackup-progress.py',
