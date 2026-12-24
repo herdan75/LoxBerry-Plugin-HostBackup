@@ -100,6 +100,17 @@ class TargetPickerTests(unittest.TestCase):
         self.assertCountEqual(re.findall(r'data-backup-root="([^"]+)"', output), [
             "/media/smb/qnap/live/loxberry-hostbackup", "/mnt/nfs_client/registered/loxberry-hostbackup"])
 
+    def test_overmounted_parent_hides_only_its_old_children(self):
+        base = "/media/smb"
+        hidden, active = base + "/nas/old", base + "/nas/new"
+        mounts = [row(10, base, "autofs"), row(11, hidden, "cifs", 10),
+                  row(12, base, "ext4", 10), row(13, active, "cifs", 12)]
+        for order in (mounts, mounts[::-1]):
+            with self.subTest(order=order):
+                output = self.render(order, [{"path": hidden}], current=hidden + "/loxberry-hostbackup")
+                self.assertEqual(re.findall(r'data-backup-root="([^"]+)"', output),
+                                 [active + "/loxberry-hostbackup"])
+
     def test_active_children_of_automount_namespaces_remain_visible(self):
         mounts = [row(10, "/media/usb/SSD", "ext4", 2), row(11, "/media/usb/dormant", "autofs", 2),
                   row(12, "/mnt/nfs_client/Backup", "nfs4", 4), row(13, "/mnt/samba/Share", "cifs", 4),

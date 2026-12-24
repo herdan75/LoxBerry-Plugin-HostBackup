@@ -269,7 +269,7 @@ REGISTERED_MAJMIN=""
 
 prepare_target_registration() {
   local configured="$1"
-  local root probe marker_file tmp_marker identity
+  local root probe marker_file tmp_marker identity previous_root previous_marker
   REGISTERED_MARKER=""
   if [ -n "$configured" ]; then
     root="$(canonicalize_path "$configured")" || { echo "Backup-Ziel muss ein absoluter Pfad sein." >&2; return 1; }
@@ -282,10 +282,25 @@ prepare_target_registration() {
     return 1
   fi
 
+  # Saving unrelated options must never rebind a registered path to a
+  # replacement filesystem. Reuse the verified tuple without creating a marker.
+  if [ "${2:-}" = save ]; then
+    previous_root="$(json_get_string backup_root)" || return 1
+    previous_marker="$(json_get_string target_marker)" || return 1
+    if [ -n "$previous_marker" ] && { [ "$previous_root" = "$configured" ] || [ "$previous_root" = "$root" ]; }; then
+      verify_backup_target "$root" true existing-only capture || return 1
+      return 0
+    fi
+  fi
+
   probe="$(nearest_existing_path "$root")"
   identity="$(current_mount_value "$probe" IDENTITY)" || return 1
   read -r REGISTERED_MOUNTPOINT REGISTERED_SOURCE REGISTERED_FSTYPE REGISTERED_MAJMIN _ <<< "$identity"
   [ -n "$REGISTERED_MAJMIN" ] && [ "$REGISTERED_FSTYPE" != autofs ] || return 1
+  if [[ "$root" == /media/smb/* && "$REGISTERED_FSTYPE" != cifs && "$REGISTERED_FSTYPE" != smb3 ]]; then
+    echo "SMB-Ziel ist nicht eingebunden." >&2
+    return 1
+  fi
   REGISTERED_MAJMIN="$(backup_target_device_id "$REGISTERED_FSTYPE" "$REGISTERED_MAJMIN")"
 
   if [ -n "$configured" ] && [ "$REGISTERED_MOUNTPOINT" = "/" ] && [ "${HOSTBACKUP_ALLOW_ROOTFS_TARGET:-0}" != "1" ]; then
@@ -352,7 +367,7 @@ save_config() {
   if [ -n "$source_selection" ]; then
     source_selection="$(python3 "$LBP_BINDIR/hostbackup-sources.py" validate --selection "$source_selection")" || return 18
   fi
-  prepare_target_registration "$backup_root" || return 1
+  prepare_target_registration "$backup_root" save || return 1
   [ -n "$backup_root" ] && backup_root="$REGISTERED_ROOT"
 
   [ ! -L "$CONFIG_FILE.lock" ] || { echo "Unsafe configuration lock symlink." >&2; return 13; }
@@ -629,13 +644,21 @@ verify_backup_target() {
     if [ "${3:-}" != existing-only ]; then
       persist_target_registration "$root" "$expected_marker" "$mountpoint" "$source" "$fstype" "" "$expected_source" || return 14
     fi
-    return 0
+  else
+    [ "$source" = "$expected_source" ] || { echo "Backup target source changed or is not mounted." >&2; return 14; }
+    [ -n "$expected_fstype" ] && [ "$fstype" = "$expected_fstype" ] || { echo "Backup target filesystem changed." >&2; return 14; }
+    expected_majmin="$(backup_target_device_id "$fstype" "$expected_majmin")"
+    if [ -n "$expected_majmin" ] && [ "$majmin" != "$expected_majmin" ]; then
+      echo "Backup target device identity changed." >&2; return 14
+    fi
   fi
-  [ "$source" = "$expected_source" ] || { echo "Backup target source changed or is not mounted." >&2; return 14; }
-  [ -n "$expected_fstype" ] && [ "$fstype" = "$expected_fstype" ] || { echo "Backup target filesystem changed." >&2; return 14; }
-  expected_majmin="$(backup_target_device_id "$fstype" "$expected_majmin")"
-  if [ -n "$expected_majmin" ] && [ "$majmin" != "$expected_majmin" ]; then
-    echo "Backup target device identity changed." >&2; return 14
+  if [ "${4:-}" = capture ]; then
+    REGISTERED_ROOT="$root"
+    REGISTERED_MARKER="$expected_marker"
+    REGISTERED_MOUNTPOINT="$mountpoint"
+    REGISTERED_SOURCE="$source"
+    REGISTERED_FSTYPE="$fstype"
+    REGISTERED_MAJMIN="$(backup_target_device_id "$fstype" "$majmin")"
   fi
 }
 
@@ -5556,7 +5579,7 @@ case "$action" in
   repository-recover) shift; repository_recover "${1:?BACKUP_ID required}" "${2:?EMPTY_LINUX_STAGING_DIRECTORY required}" "${3:?OFFLINE_DESTINATION required}" "${4:-[]}" "${5:-}" ;;
   repository-prune) shift; repository_prune "$@" ;;
   stop-targets) discover_stop_targets ;;
-  save-config) shift; save_config "${1:-}" "${2:-}" "${3:-false}" "${4:-false}" "${5:-10}" "${6:-false}" "${7:-daily}" "${8:-02:00}" "${9:-0}" "${10:-1}" "${11-*}" "${12-0}" "${13-1}" "${14:-}" "${15:-}" "${16:-false}" "${17:-full}" "${18:-}" "${19:-false}" "${20:-}" "${21:-true}" "${22:-true}" "${23:-true}" "${24:-true}" "${25:-native-strict}" "${26:-}" ;;
+  save-config) shift; save_config "${1:-}" "${2:-}" "${3:-false}" "${4:-false}" "${5:-10}" "${6:-false}" "${7:-daily}" "${8:-02:00}" "${9:-0}" "${10:-1}" "${11-*}" "${12-0}" "${13-1}" "${14:-}" "${15:-}" "${16:-false}" "${17:-full}" "${18:-}" "${19:-false}" "${20:-}" "${21:-true}" "${22:-true}" "${23:-true}" "${24:-true}" "${25:-native-strict}" "${26:-}" "${27:-}" ;;
   install-schedule) install_schedule ;;
   schedule-run) schedule_run ;;
   recover-services) shift; recover_restart_journals "$@" ;;

@@ -1,0 +1,58 @@
+name: Host Backup system tests
+on:
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  upgrades:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify archived inputs and build a private candidate
+        run: |
+          bash tests/qualification/releases.sh all
+          bash package.sh
+          cp LoxBerryHostBackup_*.zip "$RUNNER_TEMP/hb/candidate.zip"
+          docker build -t hostbackup-upgrades tests/qualification
+      - name: Compare upgrades to archived 1.2.7-beta and to this checkout
+        run: |
+          for build in 1.2.7 candidate; do
+            for previous in 1.0.0 1.2.0 1.2.4 1.2.5 1.2.6; do
+              echo "--- $previous -> $build ---"
+              docker run --rm --network none --tmpfs /media/usb:rw,nosuid,nodev,noexec \
+                -v "$RUNNER_TEMP/hb:/bundles:ro" hostbackup-upgrades "$previous" "$build"
+            done
+          done
+
+  outages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare isolated Samba, autofs and ext4 storage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y samba cifs-utils rsync acl attr libcap2-bin e2fsprogs
+          bash tests/qualification/releases.sh
+      - name: Reproduce issue 3 ten times with the archived beta, then inject failures
+        run: sudo env HOSTBACKUP_CIFS_STRESS=1 bash tests/extended/run.sh "$RUNNER_TEMP/hb/1.2.6.zip" "$RUNNER_TEMP/hb/1.2.7.zip"
+      - name: Repeat ten cycles and failure injection against develop
+        run: sudo env HOSTBACKUP_CIFS_STRESS=1 bash tests/extended/run.sh "$RUNNER_TEMP/hb/1.2.6.zip" "$RUNNER_TEMP/hb/1.2.7.zip" "$PWD/bin"
+
+  vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Boot QEMU, upgrade 1.2.6 to the archived beta and restore after reset
+        run: |
+          bash tests/qualification/releases.sh
+          sudo env HOSTBACKUP_VM_TEST=1 bash tests/vm/run.sh "$RUNNER_TEMP/hb/1.2.6.zip" "$RUNNER_TEMP/hb/1.2.7.zip"

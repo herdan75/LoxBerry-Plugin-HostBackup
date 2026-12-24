@@ -45,7 +45,11 @@ prepare_target_registration() {
 install_schedule() { printf installed > schedule-called; }
 '''
             source += function("show_config") + function("save_config")
-            source += "save_config " + " ".join(map(shlex.quote, args)) + "\n"
+            # Route through the real CLI: the web request and function may agree
+            # on the final switch even when the dispatcher silently drops it.
+            dispatch = (ROOT / "bin/hostbackup.sh").read_text().split('\naction="${1:-}"\n', 1)[1]
+            source += "set -- save-config " + " ".join(map(shlex.quote, args)) + "\n"
+            source += 'action="${1:-}"\n' + dispatch
             env = os.environ.copy()
             env.update(SETTINGS_TEST_DIR=str(base), SETTINGS_HELPERS=(ROOT / "bin").as_posix(), PYTHONDONTWRITEBYTECODE="1")
             result = subprocess.run([BASH, "--noprofile", "--norc", "-s"], input=source, env=env, capture_output=True, text=True)

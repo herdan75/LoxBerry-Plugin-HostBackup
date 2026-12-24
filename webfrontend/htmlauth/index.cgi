@@ -1454,7 +1454,7 @@ sub render_target_notice {
 # put mount sources/options (which can contain credentials) into the page.
 sub picker_mount_types {
   open my $fh, '<:raw', '/proc/self/mountinfo' or return {};
-  my (%layers, %types);
+  my (%layers, %types, %visible_id);
   while (my $line = <$fh>) {
     my ($head, $tail) = split / - /, $line, 2;
     next unless defined $tail;
@@ -1466,16 +1466,29 @@ sub picker_mount_types {
     push @{$layers{$path}}, { id => $id, parent => $parent, fs => $fs };
   }
   close $fh;
-  for my $path (keys %layers) {
+  # Resolve parents before their children, independently of mountinfo order.
+  MOUNT: for my $path (sort keys %layers) {
     my @stack = @{$layers{$path}};
     # An ambiguous stack must hide, rather than reveal, a network ancestor.
-    $types{$path} = @stack == 1 ? $stack[0]{fs} : 'unknown';
-    next unless @stack == 2;
-    my ($auto) = grep { $_->{fs} eq 'autofs' } @stack;
-    my ($data) = grep { $_->{fs} ne 'autofs' } @stack;
-    next unless $auto && $data && $auto->{id} ne $data->{id}
-      && $data->{parent} eq $auto->{id} && $auto->{parent} ne $data->{id} && $auto->{parent} ne $auto->{id};
-    $types{$path} = $data->{fs};
+    $types{$path} = 'unknown';
+    my ($bottom, $top) = ($stack[0], $stack[0]);
+    if (@stack > 1) {
+      next unless @stack == 2;
+      ($bottom) = grep { $_->{fs} eq 'autofs' } @stack;
+      ($top) = grep { $_->{fs} ne 'autofs' } @stack;
+      next unless $bottom && $top && $bottom->{id} ne $top->{id}
+        && $top->{parent} eq $bottom->{id} && $bottom->{parent} ne $top->{id} && $bottom->{parent} ne $bottom->{id};
+    }
+    # A share below a covered mount can still be listed in mountinfo.
+    my $dir = $path;
+    while ($dir =~ s{/[^/]+$}{}) {
+      my $ancestor = $dir || '/';
+      next unless exists $layers{$ancestor};
+      next MOUNT unless defined $visible_id{$ancestor} && $visible_id{$ancestor} eq $bottom->{parent};
+      last;
+    }
+    $types{$path} = $top->{fs};
+    $visible_id{$path} = $top->{id};
   }
   return \%types;
 }
