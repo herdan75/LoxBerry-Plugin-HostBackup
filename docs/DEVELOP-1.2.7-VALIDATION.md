@@ -1,14 +1,18 @@
 # Host Backup 1.2.7 im Test
 
 **Stand 24.12.2026, keine Freigabe für automatische Updates.** Die beiden
-LoxBerry-Kanäle verweisen auf 1.2.6. Der [archivierte Beta-Download](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta)
-und das Testpaket aus `develop` haben dieselbe interne Versionsnummer. Das
-Beta-ZIP bleibt unverändert. Für den Vergleich prüft GitHub dessen SHA-256
-`f1dbaedd17c861628660f7f0db061423979975089dbe8f17f979e623da684276`.
-Der [Prüfverlauf](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/workflows/build-plugin.yml?query=branch%3Adevelop)
-ordnet die Protokolle dem jeweiligen Commit zu.
+LoxBerry-Kanäle verweisen auf 1.2.6. Die
+[aktualisierte Beta](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta)
+enthält die Korrekturen des getesteten Programmstands `1311e22`.
+Das Installationspaket und die erste Beta haben die interne Version `1.2.7`.
 
-## Befunde im veröffentlichten Paket
+Die erste Beta (`8204786`) dient nur als Vergleich für die Regressionstests.
+Die Tests laden dafür die ursprüngliche GitHub-Datei mit der ID `933022616`
+und prüfen die SHA-256-Summe
+`f1dbaedd17c861628660f7f0db061423979975089dbe8f17f979e623da684276`.
+Die Prüfsumme des aktuellen Installationspakets steht auf der Release-Seite.
+
+## In der aktualisierten Beta behobene Fehler der ersten Beta
 
 - **Falsches Ziel nach erneutem Speichern.** Bei gleichem Pfad kann die
   bisherige Registrierung durch die eines fremden Datenträgers ersetzt werden.
@@ -16,7 +20,7 @@ ordnet die Protokolle dem jeweiligen Commit zu.
   Marker prüfen und das ursprüngliche Ziel wieder verbinden. Die Korrektur
   überprüft den gespeicherten Marker und die Mount-Identität vor dem Speichern.
   Ein ausdrücklich gewählter anderer Zielpfad bleibt möglich.
-- **Diagnoseprotokolle.** Die Beta ignoriert beim Speichern beide Änderungen
+- **Diagnoseprotokolle.** Die erste Beta ignorierte beim Speichern beide Änderungen
   am Schalter. Der korrigierte Aufruf übernimmt die Auswahl. Neue Installationen
   und alte Konfigurationen ohne Einstellung lassen flüchtige Diagnoseprotokolle
   standardmässig weg. Eine ausdrücklich aktivierte Einstellung bleibt beim
@@ -24,7 +28,7 @@ ordnet die Protokolle dem jeweiligen Commit zu.
   LoxBerry-Diagnosebereiche. Dauerhafte Protokolle wie `log/system/plugininstall.log`
   und Konfigurationsdaten bleiben geschützt.
 - **Importgrenze.** Beim Speichern einer anderen Einstellung setzt das
-  veröffentlichte ZIP eine individuell konfigurierte Importgrenze von
+  ursprüngliche ZIP eine individuell konfigurierte Importgrenze von
   beispielsweise 1024 MiB auf 65536 MiB zurück. Der Teststand behält die
   bestehende Grenze bei.
 - **Verdeckte Freigabe in der Auswahlliste.** Eine übergeordnete Einbindung
@@ -43,7 +47,7 @@ ordnet die Protokolle dem jeweiligen Commit zu.
 
 Die Tests für die archivierte Beta prüfen bei den drei bekannten Speicherfehlern,
 dass der Fehler wirklich auftritt. Das Testpaket muss sich in denselben Situationen
-korrekt verhalten. Ein grüner Lauf gibt die archivierte Beta nicht frei.
+korrekt verhalten. Die archivierte Beta ist ausschliesslich für diese Vergleiche bestimmt.
 Der Schritt zum Hochladen eines Release-Pakets setzt die erfolgreiche Ausführung
 von Build und Systemtests voraus. Ein Push auf `develop` löst keine Veröffentlichung aus.
 
@@ -111,9 +115,14 @@ Verzeichnisbaum und Testdaten. Wenn das System CIFS zuerst meldet, stellt der
 Test die frühere autofs-Zuordnung mit gemessenen Werten nach. Das Protokoll
 weist diese Variante aus. Browser- und Dienstetests verwenden auch Testdaten.
 
-Vor einer automatischen Verteilung auf einer separaten, produktionsnahen
-DietPi-/LoxBerry-Kopie den Ubuntu-Host neu starten, nach der Wiederverbindung
-Ziel, Einstellungen, Vorprüfung und Zeitplan prüfen und beide Sicherungsstände
-auf ein separates Medium wiederherstellen. Den [Wiederherstellungsplan](DR-TESTPLAN.md)
-für den Starttest der wiederhergestellten Installation verwenden. Die Tests
-auf GitHub prüfen weder die konkrete USB-Platte noch die Bootfähigkeit dieser Installation.
+Zusätzlich bestanden auf dem Programmstand `1311e22` der
+[reguläre Prüflauf](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/51556426580)
+und der [Praxistest mit DietPi, LoxBerry und Ubuntu](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/51556426567).
+Die Ubuntu-Server-VM startete zweimal neu. Die LoxBerry-VM lief dabei durch.
+Nach der Wiederverbindung wurden unter anderem die Zielprüfung, die Übernahme
+der Einstellungen und die Wiederherstellung beider portablen Vollsicherungen
+auf einem separaten virtuellen Datenträger geprüft.
+
+Die konkrete USB-Platte, die Docker-Konfiguration des Anwenders und die
+Bootfähigkeit der wiederhergestellten Installation sind separat zu prüfen.
+Für den Starttest den [Wiederherstellungsplan](DR-TESTPLAN.md) verwenden.

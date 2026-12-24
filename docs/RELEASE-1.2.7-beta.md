@@ -6,10 +6,20 @@ brach die Vorprüfung nach einem Neustart des SMB-Servers mit
 `Backup target device identity changed.` ab, obwohl dieselbe Freigabe wieder
 erreichbar war.
 
-**Nachträglicher Prüfhinweis** · Das veröffentlichte ZIP enthält noch
-[Fehler beim Speichern und in der Zielauswahl](DEVELOP-1.2.7-VALIDATION.md).
-Die Korrekturen liegen ausschliesslich auf `develop`. Diese Beta nur auf
-einem separaten Testsystem einsetzen.
+## Änderungen gegenüber dem ersten Beta-Paket
+
+- Beim Speichern am gleichen Zielpfad bleiben die bestehende Zuordnung und
+  die Markerdatei bei einer abweichenden Freigabe geschützt.
+- Flüchtige Diagnoseprotokolle werden nur auf Wunsch gesichert. Der Schalter
+  speichert beide Zustände. Eine vorhandene Auswahl bleibt erhalten.
+- Ein individuelles Importlimit bleibt beim Speichern erhalten.
+- Die Zielauswahl blendet verdeckte Freigaben aus.
+
+Die interne Versionsnummer bleibt `1.2.7`. Wer die erste Beta verwendet,
+kann die Pakete anhand der SHA-256-Prüfsumme auf der
+[Release-Seite](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta)
+unterscheiden. Ausschliesslich `LoxBerryHostBackup_1.2.7.zip` installieren.
+Die Datei mit der Endung `.fixture` enthält die erste Beta für Regressionstests.
 
 ## Update von 1.2.6
 
@@ -23,8 +33,8 @@ einem separaten Testsystem einsetzen.
    Freigabe die Vorprüfung wiederholen.
 
 Wenn die Prüfung weiterhin fehlschlägt, zuerst die SMB-Freigabe, die
-`autofs`-Zuordnung und die vorhandene Markerdatei kontrollieren. Ein erneutes
-Speichern könnte ein anderes Ziel registrieren.
+`autofs`-Zuordnung und die vorhandene Markerdatei kontrollieren. Die Markerdatei
+beibehalten und das ursprüngliche Ziel wieder verbinden.
 
 ## So erkennt das Plugin die Freigabe
 
@@ -68,12 +78,12 @@ Beide LoxBerry-Updatekanäle bleiben bis zur ausdrücklichen Freigabe auf
 
 ## Prüfnachweis
 
-Der [GitHub-Prüflauf](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/51533325473)
-für `8204786e52ecdc16255f4413f0ad4066eb278438` umfasst Linux-, SMB-, Browser- und Pakettests. Das öffentlich
-heruntergeladene Paket wurde gegen die versionierten Dateien, die
-Laufzeitversion und die drei mitgelieferten Restic-Engines geprüft.
-Die Tests ersetzen keine Wiederherstellungsprobe auf der eigenen Hardware.
+Der [reguläre Prüflauf](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/51556426580)
+und der [Praxistest](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/51556426567)
+prüften den Programmstand `1311e22`. Bei zwei Neustarts der Ubuntu-Server-VM
+lief die DietPi-/LoxBerry-VM durch. Beide Vollsicherungen wurden auf einem
+separaten virtuellen Datenträger wiederhergestellt. Die konkrete Hardware
+und der Start des wiederhergestellten Systems bleiben separat zu prüfen.
 
-SHA-256 des Installationspakets: `f1dbaedd17c861628660f7f0db061423979975089dbe8f17f979e623da684276`
-
+[Prüfumfang und frühere Befunde](DEVELOP-1.2.7-VALIDATION.md) ·
 [Anleitung](../README.md) · [Versionsverlauf](../CHANGELOG.md)

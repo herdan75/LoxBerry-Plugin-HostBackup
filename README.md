@@ -11,15 +11,21 @@ Zeitplanung, Datenquellenauswahl und Integritätsprüfung.
 [Download und Update](#installation) · [Release Notes 1.2.6](docs/RELEASE-1.2.6.md) ·
 [Versionsverlauf](CHANGELOG.md)
 
-## Teststand auf develop
+## Aktualisierte 1.2.7-beta
 
-Das veröffentlichte Beta-ZIP kann beim Speichern ein fremdes Ziel am
-bisherigen Pfad übernehmen. Bei einem Zielkonflikt die Einstellungen
-unverändert lassen und die ursprüngliche Freigabe wieder verbinden.
-Die Beta ignoriert ausserdem Änderungen am Schalter für flüchtige
-Diagnoseprotokolle, setzt ein individuelles Importlimit zurück und kann
-verdeckte Freigaben anzeigen. Die Korrekturen
-liegen auf `develop`. Flüchtige Protokolle bleiben standardmässig ausgeschaltet.
+Die aktualisierte Beta prüft beim Speichern am gleichen Pfad die bisherige
+Zielregistrierung. Bei einem Zielkonflikt die ursprüngliche Freigabe wieder
+verbinden und die Markerdatei prüfen. Verdeckte Netzwerkfreigaben werden
+ausgeblendet. Ein individuelles Importlimit bleibt beim Speichern erhalten.
+
+Flüchtige Diagnoseprotokolle sind standardmässig ausgeschlossen. Die Auswahl
+lässt sich jetzt ein- und ausschalten. Eine bereits gespeicherte Auswahl
+bleibt beim Update erhalten.
+
+Die erste und die aktualisierte Beta zeigen beide die Version `1.2.7` an.
+Für den manuellen Test das aktuelle ZIP von der
+[GitHub-Release-Seite](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/releases/tag/v1.2.7-beta)
+verwenden und die dort angegebene SHA-256-Prüfsumme vergleichen.
 [Prüfumfang und bekannte Einschränkungen](docs/DEVELOP-1.2.7-VALIDATION.md)
 
 ## Neu in 1.2.7-beta
@@ -1699,8 +1705,8 @@ Branch-Zuordnung für 1.2.7-beta
 - `main/release.cfg`: regulärer Updatekanal
 - `develop/prerelease.cfg`: Vorabkanal
 
-Beide Updatekanäle bieten 1.2.6 an. Das Paket 1.2.7-beta steht bis zum
-Abschluss der erweiterten Tests ausschliesslich zum manuellen Test bereit.
+Beide Updatekanäle bieten 1.2.6 an. Das Paket 1.2.7-beta steht
+ausschliesslich zum manuellen Test bereit.
 Bereits installierte Versionen werden nicht automatisch zurückgesetzt.
 Die in `plugin.cfg` hinterlegten Kanaladressen und frühere Release-Pakete
 bleiben unverändert. Die Wiki-/Pluginseite wird separat gepflegt.

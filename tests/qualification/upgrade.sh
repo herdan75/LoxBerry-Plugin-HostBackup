@@ -52,7 +52,7 @@ grep -q '17 3 .*root' /etc/cron.d/loxberryhostbackup
 test "$(cat "$target/existing")" = 'earlier backup'
 test -x /usr/libexec/loxberryhostbackup/current/restic
 echo "Upgrade $1 -> $2 preserved config, marker, previous data, schedule and target."
-# 1.2.7-beta is an immutable negative control. Never install this test build
+# The original beta (8204786) is a pinned negative control. Never install this test build
 # automatically; require the candidate to reject the same failure conditions.
 if [[ $1 == 1.2.6 ]]; then
   save() {
@@ -74,7 +74,7 @@ if [[ $1 == 1.2.6 ]]; then
   save true
   if [[ $2 == 1.2.7 ]]; then
     jq -e '.include_runtime_logs == false' "$config" >/dev/null
-    echo 'Confirmed published beta defect: runtime log switch dropped.'
+    echo 'Confirmed archived beta defect: runtime log switch dropped.'
   else
     jq -e '.include_runtime_logs == true' "$config" >/dev/null
     save false
@@ -86,7 +86,7 @@ if [[ $1 == 1.2.6 ]]; then
   if [[ $2 == 1.2.7 ]]; then
     save false
     jq -e '.target_marker=="replacement"' "$config" >/dev/null
-    echo 'Confirmed published beta defect: unrelated save adopted foreign marker.'
+    echo 'Confirmed archived beta defect: unrelated save adopted foreign marker.'
   else
     if save false; then echo 'Replaced target accepted' >&2; exit 1; fi
     cmp "$config" /lab/before.json

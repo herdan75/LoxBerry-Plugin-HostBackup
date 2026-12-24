@@ -9,7 +9,9 @@ Die LoxBerry-Pluginseite wird separat gepflegt.
 Restore-Funktionen sollten weiterhin zuerst in einer Test- oder Rescue-Umgebung
 validiert werden.
 
-## Unveröffentlicht auf develop
+## [1.2.7-beta] - 2026-12-24
+
+### Aktualisiertes Paket für manuelle Tests
 
 - Beim Speichern am selben Zielpfad die Registrierung prüfen und bei
   abweichender Freigabe oder fehlendem Marker unverändert lassen.
@@ -21,8 +23,11 @@ validiert werden.
 - [Erweiterte GitHub-Tests](docs/DEVELOP-1.2.7-VALIDATION.md) für Updates,
   SMB-Ausfälle, Docker-Wiederanlauf und Offline-Wiederherstellung in QEMU.
   Beide LoxBerry-Updatekanäle verweisen auf 1.2.6.
+- Der [Praxistest mit DietPi und LoxBerry](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/actions/runs/51556426567)
+  umfasst zwei Neustarts des Ubuntu-SMB-Servers und die Wiederherstellung
+  beider portablen Vollsicherungen.
 
-## [1.2.7-beta] - 2026-12-24
+### Erste Beta
 
 - Der in [Issue #3](https://github.com/herdan75/LoxBerry-Plugin-HostBackup/issues/3)
   gemeldete Fehlalarm `Backup target device identity changed.` nach erneutem
