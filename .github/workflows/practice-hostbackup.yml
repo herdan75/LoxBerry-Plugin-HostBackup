@@ -1,0 +1,58 @@
+name: DietPi LoxBerry and Ubuntu reboot
+on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/practice-hostbackup.yml'
+      - 'tests/practice/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  practice:
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      LAB: ${{ github.workspace }}/../hb-practice
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare two isolated KVM machines and test packages
+        run: |
+          test -c /dev/kvm
+          mkdir -m 700 "$LAB"
+          openssl rand -hex 16 > "$LAB/smb.pass"
+          echo "::add-mask::$(cat "$LAB/smb.pass")"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-utils qemu-system-x86 seabios cloud-image-utils smbclient e2fsprogs openssh-client zip unzip shellcheck
+          shellcheck --severity=warning tests/practice/*.sh
+          bash tests/qualification/releases.sh
+          cp "$RUNNER_TEMP/hb/1.2.6.zip" "$LAB/"
+          bash package.sh
+          cp LoxBerryHostBackup_*.zip "$LAB/candidate.zip"
+          sha256sum "$LAB/candidate.zip"
+          df -h .
+      - name: Complete DietPi first run and start the official LoxBerry installer
+        run: sudo env LAB="$LAB" bash tests/practice/dietpi.sh start
+      - name: Start Ubuntu 24.04 with a persistent ext4 SMB volume
+        run: sudo env LAB="$LAB" bash tests/practice/ubuntu.sh start
+      - name: Verify LoxBerry installation and first system boot
+        run: sudo env LAB="$LAB" bash tests/practice/dietpi.sh installed
+      - name: Install original 1.2.6 with the LoxBerry plugin manager and back up
+        run: sudo env LAB="$LAB" bash tests/practice/dietpi.sh before
+      - name: Reboot Ubuntu with the LoxBerry VM still running
+        run: sudo env LAB="$LAB" bash tests/practice/ubuntu.sh reboot
+      - name: Check original registration, update in place and back up with develop
+        run: sudo env LAB="$LAB" bash tests/practice/dietpi.sh after
+      - name: Reboot Ubuntu a second time after the upgrade
+        run: sudo env LAB="$LAB" bash tests/practice/ubuntu.sh reboot
+      - name: Verify the same client boot and recover both backups to a separate volume
+        run: sudo env LAB="$LAB" bash tests/practice/dietpi.sh verify
+      - name: Terminate only the two test machines
+        if: always()
+        run: |
+          sudo env LAB="$LAB" bash tests/practice/dietpi.sh stop
+          sudo env LAB="$LAB" bash tests/practice/ubuntu.sh stop
