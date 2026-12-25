@@ -1842,6 +1842,16 @@ async function checkCompactSettings(newPage,base) {
       const nav=page.locator('.section-shortcuts'), form=page.locator('#settings-save-form');
       await nav.locator('a[href="#backup-settings"]').click();
       await configurationControls(page);
+      const picker=form.locator('.target-picker');
+      await picker.locator(':scope > summary').press('Enter');
+      await picker.locator('.target-picker-group > summary').first().press('Enter');
+      const choices=picker.locator('.target-picker-group[open] .target-picker-actions').first();
+      await choices.waitFor();
+      assert.ok(await choices.evaluate(d=>d.scrollWidth<=d.clientWidth+2),'Target choices fit the available settings width');
+      await page.goBack();
+      await choices.waitFor({state:'hidden'});
+      await page.goBack();
+      await picker.locator('.target-picker-group').first().waitFor({state:'hidden'});
       const fields={target:'backup_root',mode:'backup_mode',schedule:'schedule_enabled',scripts:'include_runtime_logs',options:'root_permission_ack'};
       assert.equal(await form.locator('.hb-settings-group').count(),5);
       for (const [id,name] of Object.entries(fields)) {
@@ -2000,6 +2010,8 @@ async function checkCompactNavigation(newPage,base) {
         return rect.left>=-1 && rect.right<=innerWidth+1 && d.scrollWidth<=d.clientWidth+2;
       }),'No clipping at '+width+'px');
       await assertFits(app);
+      await assertFits(app.locator('#backups .import'));
+      await assertFits(app.locator('#backups .backup-content'));
       const heading=await app.locator('#backups > h2').first().boundingBox();
       const strip=await app.locator('.hb-live-strip').boundingBox();
       assert.ok(heading && strip && heading.y>=strip.y+strip.height-1,'Heading below the live bar at '+width);
@@ -2021,6 +2033,7 @@ async function checkCompactNavigation(newPage,base) {
       await modal.waitFor({state:'visible'});
       assert.equal(await modal.evaluate(e=>e.open),true);
       await assertFits(modal);
+      assert.match(await modal.innerText(),/13\.09\.2026 · 12:00 UTC/);
       const technical=modal.locator('details').filter({hasText:'Technische Details'}).first();
       if(await technical.count()) {
         await technical.locator(':scope > summary').click();
@@ -2046,7 +2059,15 @@ async function checkCompactNavigation(newPage,base) {
         await details.locator('.backup-extra-actions:not([open])').waitFor();
         assert.ok(await parent.isVisible(),'Escape closes the last disclosure only');
         await Promise.all([page.waitForURL(/browse_id=fixture-ok/),row.getByRole('button',{name:'Dateien',exact:true}).click()]);
-        await app.locator('#backup-browser').waitFor({state:'visible'});
+        const files=app.locator('#backup-browser');
+        await files.waitFor({state:'visible'});
+        if (width===1366) {
+          await Promise.all([page.waitForURL(url=>url.searchParams.get('path')==='etc'),files.getByRole('link',{name:'Öffnen'}).click()]);
+          await files.locator('table').filter({hasText:'hostname'}).waitFor();
+          await Promise.all([page.waitForURL(url=>url.searchParams.get('browse_id')==='fixture-ok'&&!url.searchParams.has('path')),
+            files.locator('[data-close-view="backup-browser"]').click()]);
+          await files.getByRole('link',{name:'Öffnen'}).waitFor();
+        }
         await page.goBack();
         await app.locator('#backups').waitFor({state:'visible'});
         await details.waitFor({state:'visible'});
@@ -2054,8 +2075,14 @@ async function checkCompactNavigation(newPage,base) {
         assert.equal(await details.evaluate(e=>e.open),true,'native browse navigation Back restores selected backup disclosure');
         await Promise.all([page.waitForURL(/restore_id=fixture-ok/),parent.getByRole('button',{name:'Restore',exact:true}).click()]);
         await app.locator('#restore-panel').waitFor({state:'visible'});
+        const volume=app.locator('.restore-start-form details').filter({has:page.locator('[name="restore_volume_map"]')});
+        await volume.locator('summary').press('Enter');
+        await assertFits(volume.locator('p.muted'));
+        await page.goBack();
+        await volume.locator('[name="restore_volume_map"]').waitFor({state:'hidden'});
         await app.locator('[data-restore-preview]').click();
         await app.locator('#restore-plan-output').filter({hasText:'Reine Restore-Vorschau'}).waitFor();
+        await assertFits(app.locator('#restore-plan-output'));
         await page.goBack();
         await app.locator('#restore-plan-details:not([open])').waitFor();
         assert.ok(await app.locator('#restore-panel').isVisible(),'Back from preview keeps restore choices');

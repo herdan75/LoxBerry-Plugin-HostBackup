@@ -2607,7 +2607,8 @@ a.button-link:hover {
 }
 #hostbackup-app.hb-compact dialog:not([open]) { display: none; }
 #hostbackup-app.hb-compact .hb-row-dialog::backdrop { background: rgba(21, 35, 26, .52); }
-html:has(#hostbackup-app.hb-compact dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
+html:has(#hostbackup-app.hb-compact) { scrollbar-gutter: stable; }
+html:has(#hostbackup-app.hb-compact dialog[open]) { overflow: hidden; }
 #hostbackup-app.hb-compact .hb-dialog-heading {
   display: flex;
   justify-content: space-between;
@@ -2711,7 +2712,7 @@ html:has(#hostbackup-app.hb-compact dialog[open]) { overflow: hidden; scrollbar-
 }
 @container (max-width: 550px) {
   #hostbackup-app.hb-compact #backup-list-body > tr { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px; }
-  #hostbackup-app.hb-compact #backup-list-body > tr > td[data-label="ID"] { grid-column: 1 / -1; }
+  #hostbackup-app.hb-compact #backup-list-body > tr > td:is([data-label="ID"], [data-label="Status"]) { grid-column: 1 / -1; }
 }
 @media (max-width: 780px) {
   #hostbackup-app.hb-compact :is(section, details, summary, input, button, [tabindex]) { scroll-margin-bottom: 110px; }
@@ -2722,4 +2723,29 @@ html:has(#hostbackup-app.hb-compact dialog[open]) { overflow: hidden; scrollbar-
   #hostbackup-app.hb-compact .hb-row-dialog { padding: 0 12px 12px; }
   #hostbackup-app.hb-compact .hb-row-dialog .row-actions { grid-template-columns: minmax(0, 1fr); }
   #hostbackup-app.hb-compact .hb-dialog-heading h3 { font-size: 17px; }
+}
+
+/* Local file controls and example paths must fit the inner fieldset, even
+   when the LoxBerry shell takes part of the browser width. */
+#hostbackup-app.hb-compact :is(.backup-content, .config-card, .import, .config-actions, .config-card .inline-form) {
+  min-width: 0;
+  max-width: 100%;
+}
+#hostbackup-app.hb-compact :is(.config-file, .config-actions button, .import button) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+#hostbackup-app.hb-compact .config-file { width: min(260px, 100%); }
+#hostbackup-app.hb-compact .target-picker .target-picker-group > summary { min-width: 0; overflow-wrap: anywhere; }
+#hostbackup-app.hb-compact .target-picker .target-picker-actions {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+}
+#hostbackup-app.hb-compact .target-picker .path-choice { min-width: 0; overflow-wrap: anywhere; }
+#hostbackup-app.hb-compact #restore-panel :is(p, code, summary, label) { white-space: normal; overflow-wrap: anywhere; }
+#hostbackup-app.hb-compact #restore-plan-output { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 550px) {
+  #hostbackup-app.hb-compact .backup-content { padding: 10px; margin-inline: 0; }
+  #hostbackup-app.hb-compact .import button:not(.info-button) { flex: 1 1 0; }
 }

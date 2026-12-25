@@ -455,8 +455,9 @@
     return section + ':' + (details.className || 'details') + ':' + summary.textContent.trim();
   }
   function uiSnapshot() {
-    var row = app.querySelector('.hb-backup-details[open]');
-    return { scope: uiHistoryId, step: uiStep, row: row && uiDetailsKey(row), rowDepth: uiRowDepth,
+    var row = app.querySelector('.hb-backup-details[open]'), rowDialog = uiCurrentRow();
+    return { scope: uiHistoryId, step: uiStep, child: uiChild, row: row && uiDetailsKey(row), rowDepth: uiRowDepth,
+      rowScroll: rowDialog ? rowDialog.scrollTop : 0, reportScroll: uiDialog && uiDialog.open ? uiDialog.scrollTop : 0,
       changes: !byId('settings-change-list').hidden, section: uiSection, modal: !!(uiDialog && uiDialog.open), modalDepth: uiModalDepth,
       help: all('.info-help.is-open .info-bubble[id]').map(function (bubble) { return bubble.id; }),
       details: all('details').map(function (d) { return [uiDetailsKey(d), d.open]; }).filter(function (e) { return e[0]; }),
@@ -546,12 +547,15 @@
         var shown = openHelp.has(bubble.id); help.classList.toggle('is-open', shown); info.setAttribute('aria-expanded', shown ? 'true' : 'false');
         if (shown) positionInfoBubble(help);
       });
+      var dialog = uiCurrentRow();
+      if (dialog) dialog.scrollTop = state.rowScroll || 0;
+      if (uiDialog.open) uiDialog.scrollTop = state.reportScroll || 0;
       root.scrollTo(0, state.scroll || 0);
     } finally { uiRestoring = false; }
   }
   // The dialog hosts the original forms, including server-side disabled states.
   // Keep row identity and the native GET destinations intact across list refreshes.
-  var uiRowDepth = 0, uiStep = '', uiFeedbackHome;
+  var uiRowDepth = 0, uiStep = '', uiFeedbackHome, uiInitialRowScroll = 0;
   function uiCurrentRow() { return app.querySelector('.hb-row-dialog[open]'); }
   function uiFeedbackDestination(dialog) {
     var message = byId('action-feedback');
@@ -617,7 +621,7 @@
       uiFormatCell(status, function (state) {
         return ({complete: 'Abgeschlossen', complete_with_warnings: 'Mit Hinweisen', stopped: 'Gestoppt', failed: 'Fehlgeschlagen', interrupted: 'Unterbrochen'})[state];
       });
-      uiFormatCell(date, uiDashboardDate);
+      uiFormatCell(date, uiDisplayDate);
       // A running backup must retain its direct link to progress.
       if (row.hasAttribute('data-live-backup')) return;
       var disclosure = el('details', undefined, 'hb-backup-details');
@@ -634,6 +638,8 @@
         if (uiRowDepth) root.history.back(); else uiCloseRow(disclosure);
       });
       var info = ['ID ' + id.value];
+      var health = status && status.querySelector('.backup-health');
+      if (health) info.push(health.textContent.trim());
       ['Host', 'Grösse'].forEach(function (key) {
         var cell = row.querySelector('[data-label="' + key + '"]');
         if (cell && cell.textContent.trim()) info.push(cell.textContent.trim());
@@ -644,7 +650,9 @@
     });
     if (uiInitialDetails && byId('backup-list-body').querySelector('.hb-backup-details')) {
       all('#backup-list-body details').forEach(function (details) { var key = uiDetailsKey(details); if (uiInitialDetails.has(key) && !details.hidden) details.open = uiInitialDetails.get(key); });
-      uiInitialDetails = null; uiSyncRows(); uiRemember();
+      uiInitialDetails = null; uiSyncRows();
+      if (uiCurrentRow()) uiCurrentRow().scrollTop = uiInitialRowScroll;
+      uiInitialRowScroll = 0; uiRemember();
     }
   }
   function uiMeasureBar() {
@@ -657,17 +665,22 @@
   // same tab and row. Bookmarks and links from other sites close in place.
   function uiRememberChild(form) {
     if (!uiCompact || !form.dataset.returnAnchor || !form.closest('.hb-row-dialog[open]')) return;
-    uiRemember();
     var field = form.elements.browse_id || form.elements.restore_id;
-    if (!field) return;
+    if (field) uiChildLink(form.dataset.returnAnchor, field.value);
+  }
+  function uiChildLink(child, id) {
+    uiRemember();
     try {
-      root.sessionStorage.setItem('hostbackup-child', JSON.stringify({ from: root.location.href.split('#')[0], child: form.dataset.returnAnchor, id: field.value }));
+      root.sessionStorage.setItem('hostbackup-child', JSON.stringify({ from: root.location.href.split('#')[0], child: child, id: id }));
     } catch (ignore) {}
   }
   function uiChildOrigin() {
     try {
       var previous = JSON.parse(root.sessionStorage.getItem('hostbackup-child'));
       root.sessionStorage.removeItem('hostbackup-child');
+      if (entry && entry.type === 'back_forward' && root.history.state && root.history.state.hostbackupUI) {
+        return root.history.state.hostbackupUI.child || '';
+      }
       if (!previous || previous.from !== document.referrer || root.history.length < 2 || !entry || entry.type !== 'navigate') return '';
       var field = previous.child === 'backup-browser' ? 'browse_id' : 'restore_id';
       if (previous.child === root.location.hash.slice(1) && new URL(root.location.href).searchParams.get(field) === previous.id) return previous.child;
@@ -765,7 +778,13 @@
       var badge = el('span', undefined, 'hb-target-state'), path = el('p', undefined, 'hb-target-path');
       var settings = el('button', 'Ziel und Einstellungen', 'hb-target-settings');
       settings.type = 'button'; settings.dataset.role = 'none';
-      settings.addEventListener('click', function () { uiNavigate('backup-settings'); });
+      settings.addEventListener('click', function () {
+        uiNavigate('backup-settings');
+        var targetGroup = byId('hb-settings-target');
+        targetGroup.open = true;
+        targetGroup.querySelector('summary').focus({ preventScroll: true });
+        uiRemember();
+      });
       heading.append(el('strong', 'Backup-Ziel'), badge);
       target.append(heading, path, settings); lead.append(title, note); panel.append(lead, target);
       byId('overview-values').before(panel);
@@ -779,9 +798,10 @@
     uiRenderDashboard();
   }
   // Display the recorded LoxBerry wall clock, even in a different browser zone.
-  function uiDashboardDate(value) {
+  function uiDisplayDate(value) {
+    if (!uiCompact || !value) return value;
     return String(value).replace(/^(\d{4})-(\d{2})-(\d{2})[T ](\d\d:\d\d)(?::\d\d(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$/, function (_, y, m, d, time, zone) {
-      return d + '.' + m + '.' + y + ' · ' + time + (zone === 'Z' ? ' UTC' : '');
+      return d + '.' + m + '.' + y + ' · ' + time + (zone === 'Z' ? ' UTC' : zone ? ' ' + zone : '');
     });
   }
   function uiRenderDashboard() {
@@ -905,6 +925,7 @@
     var hash = root.location.hash.slice(1), savedUI = root.history.state && root.history.state.hostbackupUI;
     if (uiCompact && savedUI && Array.isArray(savedUI.details)) {
       uiInitialDetails = new Map(savedUI.details);
+      uiInitialRowScroll = savedUI.rowScroll || 0;
       uiRowDepth = Number.isInteger(savedUI.rowDepth) ? Math.max(0, savedUI.rowDepth) : 0;
       uiStep = savedUI.step || '';
     }
@@ -1173,6 +1194,7 @@
     ++backupListTargetWrites; ++backupListTargetEpoch; ++backupListSequence;
     if (displayedVerification) { discardReportContent(); setView('operation-result', false, false); }
     var restoreForm = app.querySelector('.restore-start-form'); if (restoreForm) resetRestorePreview(restoreForm);
+    if (uiCompact) uiFeedbackDestination(null);
     backupListReadAt = null; byId('backup-list-body').replaceChildren();
     byId('backup-list-message').textContent = 'Die Einstellungen werden gespeichert. Die Liste wird anschliessend vom gespeicherten Ziel geladen.';
     byId('backup-list-retry').setAttribute('aria-busy', 'true');
@@ -1482,12 +1504,12 @@
       if (data.message) target.append(el('p', String(data.message), data.status === 'error' ? 'notice error' : 'muted'));
       if (data.restore_test) {
         var manual = data.restore_test;
-        target.append(el('p', 'Persönlich dokumentierter Restore-Test: ' + (manual.result === 'passed' ? 'Erfolgreich' : 'Fehlgeschlagen') + ' am ' + manual.tested_at + '. Vom Plugin nicht überprüft.'));
+        target.append(el('p', 'Persönlich dokumentierter Restore-Test: ' + (manual.result === 'passed' ? 'Erfolgreich' : 'Fehlgeschlagen') + ' am ' + uiDisplayDate(manual.tested_at) + '. Vom Plugin nicht überprüft.'));
         if (!manual.applies_to_current_manifest) target.append(el('p', 'Dieser Eintrag bezieht sich auf einen früheren Manifeststand, nicht auf den aktuellen Backup-Stand.'));
       } else target.append(el('p', 'Restore-Test: nicht nachgewiesen. Noch kein persönlicher Testeintrag vorhanden.'));
       target.append(el('p', 'Eine Struktur- oder Prüfsummenprüfung ersetzt keinen erfolgreichen Restore-Test. Persönliche Testeinträge ändern keine Restore-Freigaben.'));
-      if (data.restore_test_history && data.restore_test_history.length) reportRows(target, ['Testzeitpunkt (UTC)', 'Persönliches Ergebnis', 'Notiz', 'Aktueller Backup-Stand'], data.restore_test_history.map(function (entry) { return [entry.tested_at, entry.result === 'passed' ? 'Erfolgreich' : 'Fehlgeschlagen', entry.note || '', entry.applies_to_current_manifest ? 'Ja' : 'Nein']; }));
-      if (action === 'verification-report' && data.report_available !== false && data.status !== 'not_checked') target.append(el('p', 'Geprüft am: ' + (data.checked_at || 'unbekannt') + ' · Vergleichsbasis vom: ' + (data.baseline_at || 'unbekannt')));
+      if (data.restore_test_history && data.restore_test_history.length) reportRows(target, ['Testzeitpunkt (UTC)', 'Persönliches Ergebnis', 'Notiz', 'Aktueller Backup-Stand'], data.restore_test_history.map(function (entry) { return [uiDisplayDate(entry.tested_at), entry.result === 'passed' ? 'Erfolgreich' : 'Fehlgeschlagen', entry.note || '', entry.applies_to_current_manifest ? 'Ja' : 'Nein']; }));
+      if (action === 'verification-report' && data.report_available !== false && data.status !== 'not_checked') target.append(el('p', 'Geprüft am: ' + (uiDisplayDate(data.checked_at) || 'unbekannt') + ' · Vergleichsbasis vom: ' + (uiDisplayDate(data.baseline_at) || 'unbekannt')));
       if (data.changes) reportRows(target, ['Datei', 'Änderung'], data.changes.map(function (item) { return [item.path, item.change]; }));
       if (action === 'verification-report' && data.report_available !== false && data.status !== 'not_checked') {
         var actions = el('div', undefined, 'actions');
@@ -1575,7 +1597,7 @@
           var card = el('div'), label = el('strong', item[0] + ': '), value = el('span', String(item[1]));
           card.className = 'overview-item'; label.className = 'overview-label'; value.className = 'overview-value';
           if (uiCompact && container === target) {
-            label.textContent = item[0]; value.textContent = uiDashboardDate(item[1]); value.title = String(item[1]);
+            label.textContent = item[0]; value.textContent = uiDisplayDate(item[1]); value.title = String(item[1]);
           }
           card.append(label, value); container.append(card);
         });
@@ -1910,6 +1932,13 @@
   document.addEventListener('click', async function (event) {
     if (!app.contains(event.target)) return;
     var intent = navigation(event.target.closest('button,a'));
+    var folder = event.target.closest('#backup-browser a[href$="#backup-browser"]');
+    if (uiCompact && folder && event.button === 0 && !event.defaultPrevented && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) {
+      var next = new URL(folder.href, root.location.href);
+      if (next.origin === root.location.origin && next.pathname === root.location.pathname && next.searchParams.has('browse_id')) {
+        uiChildLink('backup-browser', next.searchParams.get('browse_id'));
+      }
+    }
     var progressButton = event.target.closest('[data-show-backup-progress]');
     if (progressButton && !progressButton.hidden) {
       var runningId = progressButton.closest('tr[data-live-backup]').dataset.liveBackup;
