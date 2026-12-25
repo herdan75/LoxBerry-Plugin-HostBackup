@@ -1865,17 +1865,32 @@ async function checkCompactSettings(newPage,base) {
         const box=await group.evaluate(n=>({left:n.getBoundingClientRect().left,right:n.getBoundingClientRect().right,overflow:n.scrollWidth-n.clientWidth}));
         assert.ok(box.left>=-1 && box.right<=width+1 && box.overflow<=2,width+'px '+id+' overflow '+JSON.stringify(box));
       }
+      const mail=form.locator('.mail-detail');
+      await mail.locator(':scope > summary').press('Enter');
+      assert.ok(await mail.locator('.mail-event-grid').evaluate(grid=>grid.clientWidth>0 && grid.scrollWidth<=grid.clientWidth+2),'Mail choices fit at '+width);
+      await page.goBack();
+      await form.locator('.mail-detail:not([open])').waitFor();
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),width+'px all settings open');
       const root=form.locator('#backup-root-input'),logs=form.locator('[name="include_runtime_logs"]');
       await page.goBack();
       await form.locator('#hb-settings-options:not([open])').waitFor();
       assert.ok(await logs.isVisible(),'Back closes only Options, preserving Scripts');
+      for(const mode of ['weekly','monthly']) {
+        await form.locator('[name="schedule_mode"][value="'+mode+'"]').press('Space');
+        for (const panel of await form.locator('[data-schedule-panel="'+mode+'"]').all()) {
+          await panel.locator(':scope > summary').press('Enter');
+          const grid=panel.locator('.day-grid,.choice-grid');
+          await grid.waitFor();
+          assert.ok(await grid.evaluate(n=>n.scrollWidth<=n.clientWidth+2),'Calendar fits at '+width+'px for '+mode);
+        }
+      }
       await root.fill('/fixture/draft-'+width);
       await logs.press('Space');
       assert.equal(await logs.isChecked(),true);
       const draft=await configurationControls(page),toggle=page.locator('#settings-change-toggle');
       await toggle.click();
       assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+      assert.match(await page.locator('#settings-change-list').innerText(),/Monatlich/);
       await page.goBack();
       await page.locator('#settings-change-toggle[aria-expanded="false"]').waitFor();
       assert.ok(await logs.isVisible() && await toggle.isVisible(),'Back closes only the change list');
@@ -1891,7 +1906,7 @@ async function checkCompactSettings(newPage,base) {
       assert.equal(await ack.evaluate(n=>{n.checked=false;return n.reportValidity();}),false);
       assert.ok(await ack.isVisible(),'Invalid required input opens its closed parent');
       assert.equal(postCount,before,'Disclosure, validation and layout switches must not save');
-      receipts.push('Settings '+width+'px: five keyboard-accessible groups, width, nested Back, draft and form ownership across layouts, invalid input revealed');
+      receipts.push('Settings '+width+'px: five keyboard-accessible groups, mail and calendar widths, nested Back, draft and form ownership across layouts, invalid input revealed');
     } finally {await page.close();}
   }
 }

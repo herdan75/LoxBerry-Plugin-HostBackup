@@ -305,6 +305,20 @@
   function capture(form) { names().forEach(function (name) { if (!form || controls(name).some(function (item) { return item.form === form; })) { initial[name] = controlState(controls(name)); delete changed[name]; } }); }
   function dirty() { return pendingDraft || Object.keys(changed).length > 0; }
   function readable(name, value) {
+    if (uiCompact) {
+      if (name === 'schedule_mode') return uiFrequency(value);
+      if (name === 'schedule_months' && value.split('\u001f').includes('*')) return 'Alle Monate';
+      if (name === 'schedule_weekdays' && value) return value.split('\u001f').map(function (day) {
+        return ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][Number(day)] || day;
+      }).join(', ');
+      if (/^(schedule_enabled|create_export_after_backup|include_runtime_logs|root_permission_ack|mail_notify_(enabled|success|failure|stopped|restore)|integrity_enabled)$/.test(name)) {
+        return value === '1' ? 'Ja' : 'Nein';
+      }
+      if (name === 'retention_mode') {
+        var select = controls(name)[0];
+        if (select && select.selectedOptions && select.selectedOptions.length) return select.selectedOptions[0].textContent;
+      }
+    }
     if (name === 'metadata_mode') return metadataLabel(value);
     if (name === 'backup_mode') return backupModeLabel(value);
     if (name === 'source_selection_json') { try { var selection = sourceSelection(value); return (selection.policy === 'legacy' ? 'Alle eingebundenen Laufwerke und Netzfreigaben' : 'Lokale Laufwerke; Netzfreigaben einzeln (empfohlen)') + ' · ' + Object.keys(selection.overrides).length + ' gespeicherte Ausnahmen'; } catch (ignore) { return 'Ungültige Auswahl – bitte prüfen'; } }
@@ -318,7 +332,7 @@
     if (!popup || !list) return;
     list.replaceChildren();
     Object.keys(changed).forEach(function (name) {
-      var item = el('li'), copy = el('span'), time = el('time', changed[name].at.toLocaleTimeString());
+      var item = el('li'), copy = el('span'), time = el('time', changed[name].at.toLocaleTimeString(uiCompact ? 'de-CH' : undefined));
       copy.append(el('strong', labels[name] || name), el('small', readable(name, changed[name].value)));
       time.dateTime = changed[name].at.toISOString(); item.append(copy, time); list.append(item);
     });
@@ -696,6 +710,9 @@
     }
     feedback(error, 'warning', undefined, intent);
   }
+  function uiFrequency(mode) {
+    return ({daily: 'Täglich', weekly: 'Wöchentlich', monthly: 'Monatlich'})[mode] || 'Aktiv';
+  }
   function uiSetupSettings() {
     var form = byId('settings-save-form'), groups = [];
     // Retain the original cards, disabled guard, form owners and listeners.
@@ -724,8 +741,7 @@
     });
     group('schedule', 'Zeitplan', ['schedule_enabled'], function () {
       if (!field('schedule_enabled').checked) return 'Automatische Backups aus';
-      var frequency = { daily: 'Täglich', weekly: 'Wöchentlich', monthly: 'Monatlich' };
-      return (frequency[selected('schedule_mode')] || 'Aktiv') + ' · ' + (field('schedule_time').value || 'Startzeit fehlt');
+      return uiFrequency(selected('schedule_mode')) + ' · ' + (field('schedule_time').value || 'Startzeit fehlt');
     });
     group('scripts', 'Skripte und Ausschlüsse', ['pre_backup_hook'], function () {
       return field('include_runtime_logs').checked ? 'Flüchtige Diagnoseprotokolle eingeschlossen' : 'Flüchtige Diagnoseprotokolle ausgeschlossen';
@@ -801,7 +817,7 @@
   function uiDisplayDate(value) {
     if (!uiCompact || !value) return value;
     return String(value).replace(/^(\d{4})-(\d{2})-(\d{2})[T ](\d\d:\d\d)(?::\d\d(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$/, function (_, y, m, d, time, zone) {
-      return d + '.' + m + '.' + y + ' · ' + time + (zone === 'Z' ? ' UTC' : zone ? ' ' + zone : '');
+      return d + '.' + m + '.' + y + ' · ' + time + (zone === 'Z' ? ' UTC' : zone ? ' UTC' + zone : '');
     });
   }
   function uiRenderDashboard() {

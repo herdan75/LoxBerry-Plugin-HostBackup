@@ -2749,3 +2749,53 @@ html:has(#hostbackup-app.hb-compact dialog[open]) { overflow: hidden; }
   #hostbackup-app.hb-compact .backup-content { padding: 10px; margin-inline: 0; }
   #hostbackup-app.hb-compact .import button:not(.info-button) { flex: 1 1 0; }
 }
+
+/* Use the space left inside the card, also on a narrow LoxBerry desktop. */
+#hostbackup-app.hb-compact .schedule-card .choice-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
+}
+#hostbackup-app.hb-compact .schedule-card .mail-event-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+}
+#hostbackup-app.hb-compact .schedule-card .month-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+#hostbackup-app.hb-compact .month-grid label:first-child { grid-column: 1 / -1; }
+#hostbackup-app.hb-compact .schedule-card .day-grid {
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+}
+#hostbackup-app.hb-compact .schedule-card :is(.day-grid, .choice-grid) label {
+  min-width: 0;
+  min-height: 36px;
+  overflow-wrap: anywhere;
+}
+#hostbackup-app.hb-compact #hb-settings-schedule { container-type: inline-size; }
+@container (max-width: 595px) {
+  #hostbackup-app.hb-compact .schedule-card .day-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  #hostbackup-app.hb-compact .schedule-card .month-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 300px) {
+  #hostbackup-app.hb-compact .schedule-card .day-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #hostbackup-app.hb-compact .schedule-card .month-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 780px) {
+  #hostbackup-app.hb-compact:has(.settings-change-popup.is-visible) {
+    padding-bottom: calc(220px + env(safe-area-inset-bottom));
+  }
+  #hostbackup-app.hb-compact .settings-change-popup.is-visible {
+    display: grid;
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+    gap: 6px;
+    padding: 9px 10px;
+  }
+  #hostbackup-app.hb-compact .settings-change-popup-header { display: contents; }
+  #hostbackup-app.hb-compact .settings-change-popup-header > div,
+  #hostbackup-app.hb-compact .settings-change-list { grid-column: 1 / -1; }
+  #hostbackup-app.hb-compact .settings-change-popup-header span { display: none; }
+  #hostbackup-app.hb-compact .settings-change-popup-header strong { font-size: 13px; }
+  #hostbackup-app.hb-compact .settings-change-list { grid-row: 2; max-height: 21vh; margin: 0; }
+  #hostbackup-app.hb-compact .settings-change-popup button { min-width: 0; min-height: 40px; white-space: normal; padding: 5px; }
+  #hostbackup-app.hb-compact:has(.settings-change-popup.is-visible) #backup-settings :is(summary, input, button, select, textarea) {
+    scroll-margin-bottom: 210px;
+  }
+}
