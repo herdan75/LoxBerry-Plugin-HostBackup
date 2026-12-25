@@ -28,7 +28,7 @@ class FailureNoticeChanged(ValueError):
 def read_json(path, fallback=None):
     try:
         return json.loads(recovery.read_control(Path(path)))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return fallback
 
 
@@ -171,26 +171,95 @@ def acknowledge_failure(state, token):
     return {"ok": True, "failure_token": token}
 
 
+def saved_retention(config):
+    """Use the maintenance policy and its defaults only when rendering the dashboard."""
+    spec = importlib.util.spec_from_file_location("hostbackup_maintenance", Path(__file__).with_name("hostbackup-maintenance.py"))
+    maintenance = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(maintenance)
+        return maintenance.policy(config)
+    except (ImportError, OSError, ValueError):
+        return None
+
+
+def backup_time(value):
+    """Return a timezone-aware date for ISO timestamps and Perl scalar localtime()."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        if re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", value):
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        else:
+            parsed = datetime.strptime(value, "%a %b %d %H:%M:%S %Y")
+        return parsed if parsed.tzinfo else parsed.astimezone()
+    except (ValueError, OSError, OverflowError):
+        return None
+
+
+def backup_records(root):
+    """Read only the two existing control files per folder. No payload or integrity scan."""
+    for folder in root.iterdir():
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", folder.name) or ".." in folder.name
+                or folder.is_symlink() or not folder.is_dir()):
+            continue
+        manifest = read_json(folder / "manifest.json")
+        validation = read_json(folder / "backup-validation.json")
+        if any(not isinstance(doc, dict) or doc.get("backup_id", folder.name) != folder.name
+               for doc in (manifest, validation)):
+            continue
+        status, result = manifest.get("status"), validation.get("status")
+        if (status, result) not in (("complete", "ok"), ("complete_with_warnings", "warning"), ("failed", "error")):
+            continue
+        finished = backup_time(manifest.get("finished_at"))
+        checked = backup_time(validation.get("checked_at"))
+        backup = manifest.get("backup")
+        mode = backup.get("mode") if isinstance(backup, dict) else None
+        size = manifest.get("size_bytes")
+        yield {"backup_id": folder.name, "status": status, "validation": result,
+               "finished_at": finished.isoformat() if finished else None,
+               "checked_at": checked.isoformat() if checked else None,
+               "size_bytes": size if type(size) is int and size >= 0 else None,
+               "mode": mode if mode in ("full", "snapshot") else None,
+               "finish_order": finished, "check_order": checked or finished}
+
+
+def target_summary(config, root):
+    target = {"configured": bool(config.get("backup_root")), "path": config.get("backup_root", ""),
+              "available_mb": None, "readable": False, "total_bytes": None, "used_bytes": None, "free_bytes": None}
+    summary = {"target": target, "backup_count": None, "recent_backups": [], "last_success": None, "last_validation": None}
+    if root is None:
+        return summary
+    try:
+        root = recovery.checked_directory(str(root.absolute()))
+        records = list(backup_records(root))
+    except (OSError, ValueError):
+        return summary
+    target["readable"] = True
+    try:
+        usage = shutil.disk_usage(root)
+        target.update(total_bytes=usage.total, used_bytes=usage.used, free_bytes=usage.free, available_mb=usage.free // 1048576)
+    except OSError:
+        pass  # A target can be readable without supplying capacity figures.
+
+    if records:
+        # Portable repository validations may have no timestamp. Keep that visible
+        # even when the backup date supplies their approximate chronological order.
+        last = max(records, key=lambda b: (b["check_order"] is not None, b["check_order"], b["backup_id"]))
+        summary["last_validation"] = {"status": last["validation"], "checked_at": last["checked_at"],
+                                      "finished_at": last["finished_at"], "backup_id": last["backup_id"]}
+    good = [b for b in records if b["validation"] != "error"]
+    good.sort(key=lambda b: (b["finish_order"] is not None, b["finish_order"], b["backup_id"]), reverse=True)
+    summary["backup_count"] = len(good)
+    if good:
+        summary["last_success"] = {key: good[0][key] for key in ("backup_id", "status", "finished_at", "validation")}
+        summary["recent_backups"] = [{key: b[key] for key in ("backup_id", "finished_at", "size_bytes", "mode", "validation")}
+                                     for b in good[:3]]
+    return summary
+
+
 def overview(config, root, state):
     history = tasks(state)
-    backups = []
-    target = {"configured": bool(config.get("backup_root")), "path": config.get("backup_root", ""),
-              "available_mb": None, "readable": False}
-    if root and root.is_dir() and not root.is_symlink():
-        target["available_mb"] = shutil.disk_usage(root).free // 1048576
-        target["readable"] = True
-        for folder in root.iterdir():
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", folder.name) or not folder.is_dir() or folder.is_symlink():
-                continue
-            manifest = read_json(folder / "manifest.json")
-            validation = read_json(folder / "backup-validation.json", {})
-            if not isinstance(validation, dict):
-                validation = {}
-            if isinstance(manifest, dict):
-                backups.append({"backup_id": folder.name, "status": manifest.get("status"),
-                                "finished_at": manifest.get("finished_at"), "validation": validation.get("status")})
-    good = [b for b in backups if (b["status"], b["validation"]) in (("complete", "ok"), ("complete_with_warnings", "warning"))]
-    good.sort(key=lambda b: (b.get("finished_at") or "", b["backup_id"]), reverse=True)
+    inventory = target_summary(config, root)
     active = next((t["task"] for t in history if t["state"] in ("running", "starting", "queued")), None)
     failed = latest_failure(history)
     failure_token = failure_notice_token(failed)
@@ -200,8 +269,8 @@ def overview(config, root, state):
                     and acknowledgement.get("failure_token") == failure_token)
     pending = [d.name for d in (state / "restart-journals").iterdir()
                if d.is_dir() and not d.is_symlink() and (d / "journal.json").is_file()] if (state / "restart-journals").is_dir() else []
-    return {"tasks": history, "active_task": active, "last_success": good[0] if good else None,
-            "last_failure": failed, "next_run": next_run(config), "target": target,
+    return {"tasks": history, "active_task": active, **inventory,
+            "last_failure": failed, "next_run": next_run(config), "retention": saved_retention(config),
             "last_failure_token": failure_token, "last_failure_acknowledged": acknowledged,
             "pending_service_recovery": len(pending), "saved_config": True}
 

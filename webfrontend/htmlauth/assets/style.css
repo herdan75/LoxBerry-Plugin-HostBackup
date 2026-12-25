@@ -2799,3 +2799,107 @@ html:has(#hostbackup-app.hb-compact dialog[open]) { overflow: hidden; }
     scroll-margin-bottom: 210px;
   }
 }
+/* Only the compact dashboard uses the capacity meter and recent shortcuts. */
+#hostbackup-app.hb-compact .hb-dashboard .hb-target-path { margin-bottom: 0; }
+#hostbackup-app.hb-compact .hb-capacity {
+  --hb-fill: #57813d;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+#hostbackup-app.hb-compact .hb-capacity meter {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 1 0 100%;
+  min-width: 0;
+  width: 100%;
+  height: 8px;
+  background: #e4ebdf;
+  border: 0;
+  border-radius: 5px;
+  overflow: hidden;
+}
+#hostbackup-app.hb-compact .hb-capacity meter.is-high { --hb-fill: #b46a10; }
+#hostbackup-app.hb-compact .hb-capacity meter::-webkit-meter-bar { border: 0; background: transparent; height: 100%; }
+#hostbackup-app.hb-compact .hb-capacity meter::-webkit-meter-optimum-value { background: var(--hb-fill); }
+#hostbackup-app.hb-compact .hb-capacity meter::-moz-meter-bar { background: var(--hb-fill); }
+#hostbackup-app.hb-compact .hb-overview-note {
+  display: block;
+  color: #536355;
+  font-size: 13px;
+  line-height: 1.45;
+  margin-top: 2px;
+}
+#hostbackup-app.hb-compact .overview-grid [data-result="ok"] { color: #33612b; }
+#hostbackup-app.hb-compact .overview-grid [data-result="warning"] { color: #815005; }
+#hostbackup-app.hb-compact .overview-grid [data-result="error"] { color: #9d3024; }
+#hostbackup-app.hb-compact .hb-recent { margin: 18px 0; min-width: 0; }
+#hostbackup-app.hb-compact .hb-recent-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 8px;
+}
+#hostbackup-app.hb-compact .hb-recent-header h3 { margin: 0; padding: 0; font-size: 17px; color: #233728; }
+#hostbackup-app.hb-compact .hb-recent-header button { min-height: 38px; padding: 6px 12px; font-size: 14px; }
+#hostbackup-app.hb-compact button.hb-recent-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) auto 14px;
+  align-items: center;
+  gap: 4px 14px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  color: #233728;
+  border: 1px solid #dce5d9;
+  border-radius: 10px;
+  background: #fff;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+#hostbackup-app.hb-compact .hb-recent-row + .hb-recent-row { margin-top: 6px; }
+#hostbackup-app.hb-compact button.hb-recent-row:hover,
+#hostbackup-app.hb-compact button.hb-recent-row:focus-visible { background: #f6faf4; border-color: #7c986c; }
+#hostbackup-app.hb-compact button.hb-recent-row[aria-busy] { cursor: progress; background: #eef5e8; }
+#hostbackup-app.hb-compact .hb-recent-info { color: #536355; }
+#hostbackup-app.hb-compact .hb-recent-state {
+  justify-self: start;
+  color: #335c21;
+  background: #e7f3df;
+  padding: 3px 10px;
+  border-radius: 16px;
+  font-size: 13px;
+  font-weight: 600;
+}
+#hostbackup-app.hb-compact .hb-recent-state[data-result="warning"] { color: #754500; background: #fff1d6; }
+#hostbackup-app.hb-compact .hb-recent-arrow { justify-self: end; color: #4f6c44; font-size: 24px; line-height: 1; }
+@container (max-width: 650px) {
+  #hostbackup-app.hb-compact button.hb-recent-row { grid-template-columns: minmax(0, 1fr) auto 12px; gap: 4px 8px; }
+  #hostbackup-app.hb-compact .hb-recent-info { grid-column: 1; }
+  #hostbackup-app.hb-compact .hb-recent-state { grid-column: 2; grid-row: 1 / 3; }
+  #hostbackup-app.hb-compact .hb-recent-arrow { grid-column: 3; grid-row: 1 / 3; }
+}
+@container (max-width: 410px) {
+  #hostbackup-app.hb-compact button.hb-recent-row { grid-template-columns: minmax(0, 1fr) 12px; padding: 10px; }
+  #hostbackup-app.hb-compact .hb-recent-state { grid-column: 1; grid-row: 3; }
+  #hostbackup-app.hb-compact .hb-recent-arrow { grid-column: 2; grid-row: 1 / 4; }
+  #hostbackup-app.hb-compact .hb-recent-header button { padding: 5px 9px; font-size: 13px; }
+  #hostbackup-app.hb-compact .overview-grid .overview-label { hyphens: auto; }
+}
+@container (max-width: 276px) {
+  #hostbackup-app.hb-compact .overview-grid { grid-template-columns: minmax(0, 1fr); }
+}

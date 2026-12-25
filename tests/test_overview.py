@@ -13,6 +13,143 @@ overview = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(overview)
 
 
+class BackupDashboardTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = Path(directory.name).resolve()
+        self.root = self.state / "backups"
+        self.root.mkdir()
+        self.config = {"backup_root": str(self.root)}
+
+    def backup(self, name, finished, status="complete", validation="ok", checked=None, **fields):
+        folder = self.root / name
+        folder.mkdir()
+        manifest = {"backup_id": name, "status": status, "finished_at": finished,
+                    "size_bytes": 4096, "backup": {"mode": "full"}, **fields}
+        report = {"status": validation}
+        if checked is not None:
+            report["checked_at"] = checked
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        (folder / "backup-validation.json").write_text(json.dumps(report))
+        return folder
+
+    def dashboard(self):
+        result = overview.overview(self.config, self.root, self.state)
+        json.dumps(result, allow_nan=False)
+        return result
+
+    def test_recent_three_use_absolute_time_and_count_includes_older_backups(self):
+        self.backup("z-old", "2026-11-30T20:00:00Z")
+        self.backup("middle", "2026-12-01T14:00:00+02:00")
+        self.backup("later", "2026-12-01T13:30:00+01:00")
+        self.backup("a-latest", "2026-12-01T13:00:00Z", "complete_with_warnings", "warning",
+                    backup={"mode": "snapshot", "storage_format": "portable-repository"}, size_bytes=0)
+        result = self.dashboard()
+        self.assertEqual(result["backup_count"], 4)
+        self.assertEqual([b["backup_id"] for b in result["recent_backups"]], ["a-latest", "later", "middle"])
+        self.assertEqual(result["recent_backups"][0], {
+            "backup_id": "a-latest", "validation": "warning", "finished_at": "2026-12-01T13:00:00+00:00",
+            "mode": "snapshot", "size_bytes": 0})
+        self.assertEqual(result["last_success"], {
+            "backup_id": "a-latest", "status": "complete_with_warnings",
+            "validation": "warning", "finished_at": "2026-12-01T13:00:00+00:00"})
+        self.assertEqual(result["last_validation"], {
+            "backup_id": "a-latest", "status": "warning", "checked_at": None,
+            "finished_at": "2026-12-01T13:00:00+00:00"})
+
+    def test_failed_validation_and_perl_localtime_are_distinct_from_last_success(self):
+        checked = datetime(2026, 12, 4, 10, 15, 12).astimezone().isoformat()
+        self.backup("completed", "2026-12-03T18:00:00Z", checked="2026-12-03T19:00:00Z")
+        self.backup("failed", "2026-12-03T15:00:00Z", "failed", "error", "Fri Dec  4 10:15:12 2026")
+        for n, pair in enumerate([("validating", "ok"), ("running", "warning"), ("stopped", "ok"),
+                                  ("failed", "ok"), ("complete", "warning"), ("complete_with_warnings", "ok")]):
+            self.backup(f"ignored{n}", "2026-12-31T22:30:00Z", *pair)
+        result = self.dashboard()
+        self.assertEqual(result["backup_count"], 1)
+        self.assertEqual(result["last_success"]["backup_id"], "completed")
+        self.assertEqual(result["last_validation"], {
+            "backup_id": "failed", "status": "error", "finished_at": "2026-12-03T15:00:00+00:00",
+            "checked_at": checked})
+
+    def test_corrupt_and_missing_metadata_do_not_hide_other_backups(self):
+        self.backup("known", "2026-12-01T10:00:00Z")
+        self.backup("legacy", ["bad"], backup="unknown", size_bytes=True, checked="invalid")
+        self.backup("nested", None, backup={"mode": ["full"]}, size_bytes=-1)
+        self.backup("invalid-status", None, status={}, validation=[])
+        folder = self.backup("incomplete", None)
+        (folder / "backup-validation.json").unlink()
+        broken = self.backup("broken", None)
+        (broken / "manifest.json").write_text("[")
+        result = self.dashboard()
+        self.assertEqual(result["backup_count"], 3)
+        self.assertEqual(result["last_validation"]["backup_id"], "known")
+        self.assertEqual(result["recent_backups"][0]["mode"], "full")
+        for b in result["recent_backups"][1:]:
+            for key in ("finished_at", "mode", "size_bytes"):
+                self.assertIsNone(b[key])
+
+    def test_mismatched_ids_and_symlinked_directories_or_controls_are_ignored(self):
+        self.backup("mismatch", None, backup_id="other")
+        mismatch = self.backup("bad-report", None)
+        (mismatch / "backup-validation.json").write_text('{"backup_id":"other","status":"ok"}')
+        folder = self.backup("linked", None)
+        (folder / "backup-validation.json").unlink()
+        (self.state / "report").write_text('{"status":"ok"}')
+        (folder / "backup-validation.json").symlink_to(self.state / "report")
+        outside = self.backup("outside", None)
+        outside.rename(self.state / "outside")
+        outside.symlink_to(self.state / "outside", target_is_directory=True)
+        result = self.dashboard()
+        self.assertEqual(result["backup_count"], 0)
+        self.assertIsNone(result["last_validation"])
+        self.assertIsNone(result["last_success"])
+
+    def test_empty_root_reports_zero_and_disk_usage_uses_one_sample(self):
+        with patch.object(overview.shutil, "disk_usage") as usage:
+            usage.return_value.total = 8000000
+            usage.return_value.used = 5000000
+            usage.return_value.free = 2500000
+            result = self.dashboard()
+            usage.assert_called_once_with(self.root)
+        self.assertEqual(result["backup_count"], 0)
+        self.assertEqual(result["recent_backups"], [])
+        self.assertEqual(result["target"], {"configured": True, "path": str(self.root), "readable": True,
+                                            "total_bytes": 8000000, "used_bytes": 5000000, "free_bytes": 2500000,
+                                            "available_mb": 2})
+
+    def test_unavailable_capacity_does_not_suppress_backups(self):
+        self.backup("ok", None)
+        with patch.object(overview.shutil, "disk_usage", side_effect=OSError):
+            result = self.dashboard()
+        self.assertEqual(result["backup_count"], 1)
+        self.assertTrue(result["target"]["readable"])
+        for key in ("total_bytes", "used_bytes", "free_bytes", "available_mb"):
+            self.assertIsNone(result["target"][key])
+
+    def test_absent_or_unreadable_target_never_reports_zero(self):
+        with patch.object(Path, "iterdir", side_effect=PermissionError):
+            self.assertIsNone(self.dashboard()["backup_count"])
+        link = self.state / "alias"
+        link.symlink_to(self.root, target_is_directory=True)
+        for root in (None, self.state / "missing", link):
+            result = overview.overview(self.config, root, self.state)
+            self.assertFalse(result["target"]["readable"])
+            self.assertIsNone(result["backup_count"])
+            self.assertEqual(result["recent_backups"], [])
+
+    def test_retention_uses_saved_policy_defaults_and_validates_zero_buckets(self):
+        self.assertEqual(self.dashboard()["retention"],
+                         {"mode": "count", "count": 10, "daily": 7, "weekly": 4, "monthly": 6})
+        self.config.update(retention_mode="gfs", keep_backups=2, keep_daily=0, keep_monthly=0)
+        self.assertEqual(self.dashboard()["retention"],
+                         {"mode": "gfs", "count": 2, "daily": 0, "weekly": 4, "monthly": 0})
+        self.config.update(keep_weekly=0)
+        self.assertIsNone(self.dashboard()["retention"])
+        self.config.update(retention_mode="count", keep_backups="99")
+        self.assertIsNone(self.dashboard()["retention"])
+
+
 class OverviewTests(unittest.TestCase):
     def test_disabled_schedule_has_no_next_run(self):
         self.assertIsNone(overview.next_run({"schedule_enabled": False}))

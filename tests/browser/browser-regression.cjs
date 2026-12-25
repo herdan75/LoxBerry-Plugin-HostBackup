@@ -1910,6 +1910,134 @@ async function checkCompactSettings(newPage,base) {
     } finally {await page.close();}
   }
 }
+async function checkCompactOverview(newPage,base) {
+  for (const width of [350,430,1440]) {
+    const page=await newPage({viewport:{width,height:900}});
+    page.on('pageerror',error=>errors.push(error.message));
+    const postsBefore=postCount,reportsBefore=reportRequests;
+    const app=page.locator('#hostbackup-app'),overview=app.locator('#operational-overview');
+    const cards=overview.locator('#overview-values .overview-item');
+    const value=label=>cards.filter({has:page.locator('.overview-label',{hasText:label})}).locator('.overview-value');
+    const capacity=app.locator('.hb-capacity'),meter=capacity.locator('meter');
+    const recent=app.locator('.hb-recent'),rows=recent.locator('button.hb-recent-row');
+    const tab=name=>app.locator('.section-shortcuts').getByRole('link',{name,exact:true}).click();
+    const gib=1024**3;
+    const target={configured:true,readable:true,path:overviewTarget,available_mb:30*1024,
+      total_bytes:100*gib,used_bytes:70*gib,free_bytes:30*gib};
+    // Use real CGI row IDs, in a different order from the backup list. The
+    // newest three are only a sample and must not be used as the total.
+    const recentBackups=[backupFixture[1],backupFixture[0],backupFixture[2]].map((backup,i)=>({
+      backup_id:backup.backup_id,finished_at:i===2?null:backup.finished_at,
+      size_bytes:i===2?null:backup.size_bytes,mode:['full','snapshot',null][i],validation:backup.validation.status
+    }));
+    const validation={backup_id:'fixture-second',status:'warning',checked_at:'2026-09-14T01:02:03Z',finished_at:recentBackups[0].finished_at};
+    const saved={active_task:null,tasks:[],target,next_run:{local:'15.09.2026 02:00'},
+      last_success:recentBackups[0],backup_count:12,recent_backups:recentBackups,last_validation:validation,
+      retention:{mode:'count',count:7,daily:7,weekly:4,monthly:0}};
+    let response=saved;
+    await page.route(url=>url.searchParams.get('action')==='task-overview',route=>
+      route.fulfill(response?{json:response}:{status:503,json:{error:'Fixture overview unavailable'}}));
+    const refresh=async next=>{
+      response=next;
+      await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    };
+    const fits=async()=>{
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Dashboard fits at '+width+'px');
+      assert.ok(await app.locator('.overview-item:visible,.hb-capacity:visible,.hb-recent-row:visible').evaluateAll(nodes=>
+        nodes.every(node=>node.scrollWidth<=node.clientWidth+2)),'Dashboard content is not clipped at '+width+'px');
+    };
+    try {
+      await page.goto(base);
+      await meter.waitFor({state:'visible'});
+      assert.deepEqual(await cards.locator('.overview-label').allTextContents(),
+        ['Nächster Termin','Sicherungsstände','Letzte Abschlussprüfung','Aufbewahrung']);
+      assert.match(await value('Nächster Termin').innerText(),/15\.09\.2026/);
+      assert.match(await value('Sicherungsstände').innerText(),/\b12\b/);
+      const check=cards.filter({hasText:'Letzte Abschlussprüfung'}),retention=value('Aufbewahrung');
+      assert.match(await check.innerText(),/Mit Hinweisen/);
+      assert.match(await check.innerText(),/14\.09\.2026/);
+      assert.match(await retention.innerText(),/7 Stände/);
+      assert.deepEqual(await meter.evaluate(m=>[m.min,m.max,m.value]),[0,100,70]);
+      assert.match(await capacity.innerText(),/70\s*% belegt/);
+      assert.match(await capacity.innerText(),/30 GiB frei/);
+      assert.deepEqual(await rows.evaluateAll(nodes=>nodes.map(node=>node.dataset.backupId)),recentBackups.map(b=>b.backup_id));
+      assert.match(await rows.nth(0).innerText(),/Mit Hinweisen/);
+      assert.match(await rows.nth(1).innerText(),/3 GiB/);
+      assert.match(await rows.nth(2).innerText(),/fixture-repository/,'A missing date falls back to the backup ID');
+      assert.doesNotMatch(await rows.nth(2).innerText(),/null|undefined|0 B/);
+      await fits();
+      for (const [id,back] of [['fixture-second',true],['fixture-ok',false]]) {
+        await recent.locator('button.hb-recent-row[data-backup-id="'+id+'"]').click();
+        const dialog=app.locator('#backup-list-body tr:has([name="backup_id"][value="'+id+'"]) .hb-row-dialog');
+        await dialog.waitFor({state:'visible'});
+        if (back) await page.goBack();
+        else await dialog.getByRole('button',{name:'Backup-Details schliessen'}).click();
+        await dialog.waitFor({state:'hidden'});
+        await overview.waitFor({state:'visible'});
+        assert.equal(await app.locator('#backups').isVisible(),false,'One step returns directly to the overview');
+      }
+      await recent.getByRole('button',{name:'Alle anzeigen'}).click();
+      await app.locator('#backups').waitFor({state:'visible'});
+      await page.goBack();
+      await overview.waitFor({state:'visible'});
+      const layout=app.locator('.hb-layout-switch');
+      await layout.click();
+      assert.deepEqual(await cards.locator('.overview-label').evaluateAll(labels=>labels.map(node=>node.textContent.trim())),
+        ['Letztes erfolgreiches Backup:','Nächster Termin:','Aktueller Vorgang:','Freier Speicher am Ziel:']);
+      assert.equal(await recent.isVisible(),false);
+      assert.equal(await capacity.isVisible(),false);
+      await layout.click();
+      await meter.waitFor({state:'visible'});
+      assert.equal(await rows.count(),3);
+      await tab('Einstellungen');
+      const keep=app.locator('#settings-save-form [name="keep_backups"]');
+      await keep.fill('19');
+      await tab('Übersicht');
+      await refresh({...saved,target:{...target,total_bytes:null},last_validation:{...validation,status:'ok',checked_at:null}});
+      await check.filter({hasText:'Erfolgreich'}).waitFor();
+      assert.match(await check.innerText(),/13\.09\.2026/);
+      assert.match(await retention.innerText(),/7 Stände/,'The draft must not replace the saved retention');
+      assert.equal(await keep.inputValue(),'19');
+      assert.equal(await meter.isVisible(),false,'Missing total must not produce a percentage');
+      await refresh({...saved,target:{...target,total_bytes:0},last_validation:{...validation,status:'error'},
+        retention:{...saved.retention,mode:'gfs'}});
+      await check.filter({hasText:'Fehlgeschlagen'}).waitFor();
+      assert.match(await retention.innerText(),/7 täglich\s*·\s*4 wöchentlich\s*·\s*0 monatlich/);
+      assert.equal(await meter.isVisible(),false,'A zero total is not 100% used');
+      await fits();
+      await refresh({...saved,backup_count:0,recent_backups:[],last_success:null,last_validation:null});
+      await meter.waitFor({state:'visible'});
+      assert.match(await value('Sicherungsstände').innerText(),/\b0\b/,'Readable empty targets have a known count');
+      assert.equal(await rows.first().isVisible(),false);
+      await refresh({...saved,target:{...target,readable:false},backup_count:null,recent_backups:[],last_validation:null,last_success:null});
+      await meter.waitFor({state:'hidden'});
+      assert.equal(await rows.first().isVisible(),false);
+      assert.doesNotMatch(await value('Sicherungsstände').innerText(),/\b(?:0|12)\b/,'Unknown count is not zero');
+      await refresh(saved);
+      await meter.waitFor({state:'visible'});
+      await refresh(null);
+      await meter.waitFor({state:'hidden'});
+      assert.equal(await rows.first().isVisible(),false);
+      assert.doesNotMatch(await overview.innerText(),/70\s*% belegt|30 GiB frei|14\.09\.2026|7 Stände/,'503 clears stale dashboard values');
+      await refresh(saved);
+      await meter.waitFor({state:'visible'});
+      assert.equal(await rows.count(),3);
+      await refresh({...saved, target:{...target,used_bytes:100*gib,free_bytes:0},
+        recent_backups:[{...recentBackups[0],backup_id:'fixture-removed'}]});
+      const removed=recent.locator('[data-backup-id="fixture-removed"]');
+      await removed.waitFor({state:'visible'});
+      assert.equal(await meter.evaluate(m=>m.value),100);
+      assert.match(await capacity.innerText(),/0 B frei/);
+      await removed.click();
+      await app.locator('#action-feedback').filter({hasText:'nicht mehr verfügbar'}).waitFor();
+      assert.equal(await overview.isVisible(),true);
+      assert.equal(await app.locator('.hb-row-dialog[open]').count(),0,'A stale shortcut must not open another backup');
+      assert.equal(postCount,postsBefore,'Reading the dashboard and editing a draft never submit settings');
+      assert.equal(reportRequests,reportsBefore,'Dashboard summaries must not request costly reports');
+      receipts.push('Compact '+width+'px: capacity, saved retention vs draft, validation dates, recent backups and one-step Back/close, unavailable target and HTTP 503 recovery');
+    } finally {await page.close();}
+  }
+}
 async function checkCompactLive(newPage,base) {
   for(const width of [350,430,1440]) {
     const page=await newPage({viewport:{width,height:900}});
@@ -2136,6 +2264,7 @@ async function checkCompactNavigation(newPage,base) {
     await checkCompactNavigation(newPage,base);
     await checkCompactSettings(newPage,base);
     await checkCompactLive(newPage,base);
+    await checkCompactOverview(newPage,base);
     reportRequests=0;verificationGetRequests.length=0;
     if(process.env.HOSTBACKUP_BROWSER_FOCUS==='compact'){assert.deepEqual(errors,[]);console.log(JSON.stringify({status:'passed',tests:receipts},null,2));return;}
     if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','backup-progress','integrity-progress','integrity-report','report-deletion','list-experience','destinations'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
