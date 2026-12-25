@@ -1875,6 +1875,14 @@ async function checkCompactNavigation(newPage,base) {
       const modal=app.locator('.hb-result-dialog');
       await modal.waitFor({state:'visible'});
       assert.equal(await modal.evaluate(e=>e.open),true);
+      const technical=modal.locator('details').filter({hasText:'Technische Details'}).first();
+      if(await technical.count()) {
+        await technical.locator(':scope > summary').click();
+        assert.equal(await technical.evaluate(e=>e.open),true);
+        await page.goBack();
+        assert.equal(await technical.evaluate(e=>e.open),false);
+        assert.equal(await modal.evaluate(e=>e.open),true,'Back from technical detail must retain the report dialog');
+      }
       await modal.getByRole('button',{name:'Ergebnis schliessen',exact:true}).click();
       await modal.waitFor({state:'hidden'});
       assert.equal(await details.evaluate(e=>e.open),true,'closing report retains parent');
