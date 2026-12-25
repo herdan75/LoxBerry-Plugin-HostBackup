@@ -1833,8 +1833,141 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
   assert.equal(await page.locator('#settings-change-popup').getAttribute('aria-hidden'),dirtyBefore,'Reading help never changes dirty state: '+key);
   assert.deepEqual(await page.evaluate(()=>Array.from(document.querySelectorAll('#settings-save-form [name],#maintenance-settings-form [name]')).map(node=>[node.name,node.value,node.checked||false])),stateBefore,'Info inside labels must not toggle any settings: '+key);
 }
+async function checkCompactSettings(newPage,base) {
+  for (const [width,height] of [[350,800],[1366,768]]) {
+    const page=await newPage({viewport:{width,height}}), before=postCount;
+    page.on('pageerror',error=>errors.push(error.message));
+    try {
+      await page.goto(base);
+      const nav=page.locator('.section-shortcuts'), form=page.locator('#settings-save-form');
+      await nav.locator('a[href="#backup-settings"]').click();
+      await configurationControls(page);
+      const fields={target:'backup_root',mode:'backup_mode',schedule:'schedule_enabled',scripts:'include_runtime_logs',options:'root_permission_ack'};
+      assert.equal(await form.locator('.hb-settings-group').count(),5);
+      for (const [id,name] of Object.entries(fields)) {
+        const group=form.locator('#hb-settings-'+id),summary=group.locator(':scope > summary');
+        assert.ok(await summary.isVisible() && (await summary.innerText()).trim(),id+' summary');
+        if (id!=='target') await summary.press('Enter');
+        const control=group.locator('[name="'+name+'"]').first();
+        assert.ok(await control.isVisible() && await control.isEnabled(),id+' control reachable');
+        await control.focus();
+        assert.ok(await control.evaluate(n=>n===document.activeElement && n.form.id==='settings-save-form'),id+' keyboard focus and owner');
+        const box=await group.evaluate(n=>({left:n.getBoundingClientRect().left,right:n.getBoundingClientRect().right,overflow:n.scrollWidth-n.clientWidth}));
+        assert.ok(box.left>=-1 && box.right<=width+1 && box.overflow<=2,width+'px '+id+' overflow '+JSON.stringify(box));
+      }
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),width+'px all settings open');
+      const root=form.locator('#backup-root-input'),logs=form.locator('[name="include_runtime_logs"]');
+      await page.goBack();
+      await form.locator('#hb-settings-options:not([open])').waitFor();
+      assert.ok(await logs.isVisible(),'Back closes only Options, preserving Scripts');
+      await root.fill('/fixture/draft-'+width);
+      await logs.press('Space');
+      assert.equal(await logs.isChecked(),true);
+      const draft=await configurationControls(page),toggle=page.locator('#settings-change-toggle');
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+      await page.goBack();
+      await page.locator('#settings-change-toggle[aria-expanded="false"]').waitFor();
+      assert.ok(await logs.isVisible() && await toggle.isVisible(),'Back closes only the change list');
+      for (const compact of [false,true]) {
+        await nav.locator('.hb-layout-switch').click();
+        assert.equal(await form.locator('.hb-settings-group').count(),compact?5:0);
+        assert.deepEqual(await configurationControls(page),draft,'All draft controls survive layout switch');
+        assert.equal(await form.locator('[name="keep_daily"]').evaluate(n=>n.form.id),'maintenance-settings-form');
+        assert.ok(await toggle.isVisible(),'Draft remains unsaved');
+      }
+      const ack=form.locator('[name="root_permission_ack"]');
+      assert.equal(await ack.isVisible(),false);
+      assert.equal(await ack.evaluate(n=>{n.checked=false;return n.reportValidity();}),false);
+      assert.ok(await ack.isVisible(),'Invalid required input opens its closed parent');
+      assert.equal(postCount,before,'Disclosure, validation and layout switches must not save');
+      receipts.push('Settings '+width+'px: five keyboard-accessible groups, width, nested Back, draft and form ownership across layouts, invalid input revealed');
+    } finally {await page.close();}
+  }
+}
+async function checkCompactLive(newPage,base) {
+  for(const width of [350,430,1440]) {
+    const page=await newPage({viewport:{width,height:900}});
+    page.on('pageerror',error=>errors.push(error.message));
+    const app=page.locator('#hostbackup-app'),strip=app.locator('.hb-live-strip');
+    const start=app.locator('.topbar-actions button[type="submit"]'),preview=app.locator('[data-load-action="backup-preview"]');
+    const root=app.locator('#backup-root-input'),monitor=app.locator('#task-monitor-content');
+    const tab=name=>app.locator('.section-shortcuts').getByRole('link',{name,exact:true}).click();
+    const before=postActions.length;
+    let state='idle',done=1;
+    // Exercise the CGI form, CSRF refresh and fixture POST. Only the two read
+    // endpoints are page-local so neither classic tests nor other pages see this task.
+    page.on('request',request=>{
+      if(request.method()==='POST'&&new URL(request.url()).searchParams.get('action')==='backup')state='running';
+    });
+    await page.route(url=>['task-overview','task-status'].includes(url.searchParams.get('action')),route=>{
+      const url=new URL(route.request().url());
+      if(state==='offline')return route.fulfill({status:503,json:{error:'Fixture status unavailable'}});
+      if(url.searchParams.get('action')==='task-overview')return route.fulfill({json:{
+        active_task:state==='running'||state==='stale'?task:null,tasks:state==='idle'?[]:[{task,state}],
+        target:{configured:true,readable:true,path:overviewTarget,available_mb:20000}
+      }});
+      const now=100+done,phase=state==='finished'?'complete':'copying';
+      const log='HOSTBACKUP_PROGRESS '+JSON.stringify({schema_version:1,kind:'backup',phase,metric:'repository_entries',done,total:4,updated_at:now})+'\n';
+      return route.fulfill({json:{task:url.searchParams.get('task'),state,phase,now,mtime:now,size:Buffer.byteLength(log),content_b64:Buffer.from(log).toString('base64')}});
+    });
+    const refresh=async next=>{
+      state=next;
+      // Use the production resume handler without modifying polling intervals.
+      await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    };
+    const progress=async percent=>{
+      await strip.locator('progress[value="'+percent+'"]').waitFor({state:'visible',timeout:8000});
+      assert.equal(await app.locator('#backup-progress').getAttribute('value'),String(percent));
+    };
+    try {
+      const initial=page.waitForResponse(r=>new URL(r.url()).searchParams.get('action')==='task-overview');
+      await page.goto(base);await (await initial).finished();
+      await app.locator('#operational-overview').waitFor({state:'visible'});
+      assert.equal(await strip.isVisible(),false);
+      const posted=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).searchParams.get('action')==='backup');
+      await app.locator('.hb-target-path').filter({hasText:overviewTarget}).waitFor();
+      assert.equal(await app.locator('#overview-values .overview-item').count(),4);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'Dashboard fits long paths at '+width);
+      await start.click();assert.equal((await posted).ok(),true);
+      await monitor.waitFor({state:'visible'});
+      await progress(25);
+      assert.equal(await start.isDisabled(),true,'Running task blocks duplicate starts');
+      assert.equal(await preview.isDisabled(),true,'Running task blocks conflicting checks');
+      await tab('Einstellungen');
+      const draft=await root.inputValue()+'/draft';
+      await root.fill(draft);
+      await tab('Backups');
+      await progress(25);
+      await strip.getByRole('button',{name:/Live-Status/}).click();
+      await monitor.waitFor({state:'visible'});
+      await page.goBack();
+      await app.locator('#backups').waitFor({state:'visible'});
+      for(const [next,label] of [['offline','unavailable'],['stale','stale']]) {
+        await refresh(next);
+        await app.locator('.hb-live-strip[data-state="'+label+'"]').waitFor({state:'visible',timeout:8000});
+        assert.equal(await strip.locator('progress').isVisible(),false,'No stale percentage during '+next);
+        done++;await refresh('running');await progress(done*25);
+        assert.equal(await app.locator('#backups').isVisible(),true,'Polling must not switch tabs');
+        assert.equal(await start.isDisabled(),true);
+      }
+      await refresh('finished');
+      await app.locator('#task-state.state-finished').waitFor({state:'attached',timeout:8000});
+      await strip.waitFor({state:'hidden'});
+      assert.equal(await monitor.isVisible(),false,'Completion must not reopen the log');
+      await tab('Übersicht');
+      assert.equal(await start.isEnabled(),true);
+      assert.equal(await preview.isEnabled(),true);
+      await start.click();
+      await app.locator('#settings-save-form').waitFor({state:'visible'});
+      assert.equal(await root.inputValue(),draft,'Task completion preserves unsaved input');
+      assert.deepEqual(postActions.slice(before),['backup'],'Dirty settings prevent a second backup, no implicit save');
+      receipts.push('Compact '+width+'px: backup POST opens live status, step progress, busy guard, tab Back, 503 and stale recovery, terminal state and draft protection');
+    } finally {await page.close();}
+  }
+}
 async function checkCompactNavigation(newPage,base) {
-  for (const width of [350, 430, 1440]) {
+  for (const width of [350, 430, 820, 1024, 1366, 1440]) {
     const page=await newPage({viewport:{width,height:900}});
     page.on('pageerror',error=>errors.push(error.message));
     try {
@@ -1853,20 +1986,32 @@ async function checkCompactNavigation(newPage,base) {
       await app.locator('#backup-list-body tr .hb-backup-details').first().waitFor({state:'visible'});
       await page.goBack();
       assert.equal(await root.inputValue(),original+'/draft','unsaved draft survives browser back');
-      const beforeWrite=postCount;
-      await nav.getByRole('link',{name:'Übersicht',exact:true}).click();
-      await app.locator('.topbar-actions button[type="submit"]').click();
-      await app.locator('#settings-save-form').waitFor({state:'visible'});
-      assert.equal(postCount,beforeWrite,'dirty settings block the real backup endpoint');
-      assert.equal(await root.inputValue(),original+'/draft');
+      assert.equal(await app.locator('.topbar-actions button[type="submit"]').isDisabled(),true,'Existing active task blocks duplicate starts');
       await root.fill(original);
       await nav.getByRole('link',{name:'Backups',exact:true}).click();
       const row=app.locator('#backup-list-body tr').filter({has:page.locator('form input[name="action"][value="verification-report"]')}).first();
-      const details=row.locator('.hb-backup-details');
+      const details=row.locator('.hb-backup-details'), parent=details.locator('dialog.hb-row-dialog');
+      const geometry=()=>row.evaluate(r=>Array.from(r.cells,c=>Math.round(c.getBoundingClientRect().width)));
+      const columns=await geometry();
+      assert.match(await row.locator('[data-label="Status"]').innerText(),/Abgeschlossen/);
+      assert.match(await row.locator('[data-label="Fertiggestellt"]').innerText(),/13\.09\.2026/);
+      const assertFits=async node=>assert.ok(await node.evaluate(d=>{
+        const rect=d.getBoundingClientRect();
+        return rect.left>=-1 && rect.right<=innerWidth+1 && d.scrollWidth<=d.clientWidth+2;
+      }),'No clipping at '+width+'px');
+      await assertFits(app);
+      const heading=await app.locator('#backups > h2').first().boundingBox();
+      const strip=await app.locator('.hb-live-strip').boundingBox();
+      assert.ok(heading && strip && heading.y>=strip.y+strip.height-1,'Heading below the live bar at '+width);
       await details.locator(':scope > summary').click();
+      await parent.waitFor({state:'visible'});
+      await assertFits(parent);
       const extra=details.locator('.backup-extra-actions');
       await extra.locator(':scope > summary').click();
       assert.equal(await extra.evaluate(e=>e.open),true);
+      await assertFits(parent);
+      await assertFits(extra.getByRole('button',{name:'Wiederherstellungsblatt',exact:true}));
+      assert.deepEqual(await geometry(),columns,'Opening actions does not resize the table');
       await page.goBack();
       assert.equal(await extra.evaluate(e=>e.open),false);
       assert.equal(await details.evaluate(e=>e.open),true);
@@ -1875,6 +2020,7 @@ async function checkCompactNavigation(newPage,base) {
       const modal=app.locator('.hb-result-dialog');
       await modal.waitFor({state:'visible'});
       assert.equal(await modal.evaluate(e=>e.open),true);
+      await assertFits(modal);
       const technical=modal.locator('details').filter({hasText:'Technische Details'}).first();
       if(await technical.count()) {
         await technical.locator(':scope > summary').click();
@@ -1887,14 +2033,39 @@ async function checkCompactNavigation(newPage,base) {
       await modal.waitFor({state:'hidden'});
       assert.equal(await details.evaluate(e=>e.open),true,'closing report retains parent');
       assert.equal(await extra.evaluate(e=>e.open),true);
-      if(width===350) {
+      if(width===350 || width===1366) {
+        verificationReadError=true;
+        try {
+          await row.getByRole('button',{name:'Prüfbericht',exact:true}).click();
+          await parent.locator('#action-feedback.error').waitFor({state:'visible',timeout:6000});
+          await parent.locator('[data-close-view="action-feedback"]').click();
+          assert.ok(await parent.isVisible(),'A failed report stays in its parent');
+        } finally {verificationReadError=false;}
+        await page.keyboard.press('Escape');
+        await extra.locator(':scope > summary').waitFor();
+        await details.locator('.backup-extra-actions:not([open])').waitFor();
+        assert.ok(await parent.isVisible(),'Escape closes the last disclosure only');
         await Promise.all([page.waitForURL(/browse_id=fixture-ok/),row.getByRole('button',{name:'Dateien',exact:true}).click()]);
         await app.locator('#backup-browser').waitFor({state:'visible'});
         await page.goBack();
         await app.locator('#backups').waitFor({state:'visible'});
         await details.waitFor({state:'visible'});
+        await parent.waitFor({state:'visible'});
         assert.equal(await details.evaluate(e=>e.open),true,'native browse navigation Back restores selected backup disclosure');
+        await Promise.all([page.waitForURL(/restore_id=fixture-ok/),parent.getByRole('button',{name:'Restore',exact:true}).click()]);
+        await app.locator('#restore-panel').waitFor({state:'visible'});
+        await app.locator('[data-restore-preview]').click();
+        await app.locator('#restore-plan-output').filter({hasText:'Reine Restore-Vorschau'}).waitFor();
+        await page.goBack();
+        await app.locator('#restore-plan-details:not([open])').waitFor();
+        assert.ok(await app.locator('#restore-panel').isVisible(),'Back from preview keeps restore choices');
+        await app.locator('[data-close-view="restore-panel"]').click();
+        await parent.waitFor({state:'visible',timeout:8000});
+        receipts.push('Compact '+width+'px: failed report inside dialog, Escape, files, restore preview Back, return to selected backup');
       }
+      await parent.getByRole('button',{name:'Backup-Details schliessen'}).click();
+      await parent.waitFor({state:'hidden'});
+      assert.ok(await app.locator('#backups').isVisible(),'Close returns to the backup list');
       await nav.getByRole('link',{name:'Protokolle',exact:true}).click();
       await app.locator('#task-monitor').waitFor({state:'visible'});
       await page.goBack();
@@ -1905,7 +2076,7 @@ async function checkCompactNavigation(newPage,base) {
       assert.equal(await app.locator('#task-monitor').isVisible(),true);
       await nav.getByRole('button',{name:'Kompakte Ansicht'}).click();
       assert.equal(await app.locator('#backup-settings').isVisible(),false);
-      receipts.push('Compact '+width+'px: true CGI controls, unsaved draft, tab Back, nested disclosure Back, report modal close, classic fallback and no horizontal overflow');
+      receipts.push('Compact '+width+'px: CGI controls, draft, tab Back, sticky heading clearance, stable table, nested dialogs, classic fallback, no horizontal overflow');
     } finally {await page.close();}
   }
 }
@@ -1921,6 +2092,8 @@ async function checkCompactNavigation(newPage,base) {
     const newPage=browser.newPage.bind(browser);
     browser.newPage=async function(options){const page=await newPage(options);await page.addInitScript(()=>{try{sessionStorage.setItem('hostbackup-layout','classic');}catch{}});return page;};
     await checkCompactNavigation(newPage,base);
+    await checkCompactSettings(newPage,base);
+    await checkCompactLive(newPage,base);
     reportRequests=0;verificationGetRequests.length=0;
     if(process.env.HOSTBACKUP_BROWSER_FOCUS==='compact'){assert.deepEqual(errors,[]);console.log(JSON.stringify({status:'passed',tests:receipts},null,2));return;}
     if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','backup-progress','integrity-progress','integrity-report','report-deletion','list-experience','destinations'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {

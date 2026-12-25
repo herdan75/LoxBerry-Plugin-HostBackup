@@ -2320,3 +2320,406 @@ a.button-link:hover {
 
 #hostbackup-app.hb-compact .section-shortcuts .hb-dirty::after { content: " •"; color: #946100; font-weight: 700; }
 #hostbackup-app.hb-compact .section-shortcuts .hb-dirty[aria-current="page"]::after { color: #ffe4a3; }
+
+/* Keep a single set of real actions. The columns adapt to the host's content
+   width, including a narrow LoxBerry frame on a wide desktop display. */
+#hostbackup-app.hb-compact .topbar {
+  padding: 4px 2px;
+  margin: 0 0 14px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+#hostbackup-app.hb-compact .brand-icon { width: 42px; height: 42px; }
+#hostbackup-app.hb-compact .brand h1 { color: #233728; font-size: clamp(20px, 2vw, 24px); }
+#hostbackup-app.hb-compact .brand p { color: #58685d; }
+#hostbackup-app.hb-compact #operational-overview .panel-content { container-type: inline-size; }
+#hostbackup-app.hb-compact .hb-dashboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 14px;
+  margin-bottom: 14px;
+}
+#hostbackup-app.hb-compact .hb-dashboard > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  min-width: 0;
+  border: 1px solid #dce5d9;
+  border-radius: 14px;
+  padding: clamp(15px, 2vw, 24px);
+  gap: 8px;
+  color: #243b29;
+  overflow-wrap: anywhere;
+}
+#hostbackup-app.hb-compact .hb-dashboard-lead {
+  background: linear-gradient(112deg, #edf5e7, #f6f9f4);
+}
+#hostbackup-app.hb-compact .hb-dashboard .has-warning { background: #fff8eb; border-color: #e7d3ad; }
+#hostbackup-app.hb-compact .hb-dashboard-title {
+  margin: 0;
+  padding: 0;
+  font-size: clamp(20px, 2vw, 25px);
+  line-height: 1.22;
+  font-weight: 700;
+  color: inherit;
+}
+#hostbackup-app.hb-compact .hb-dashboard p { margin: 0 0 8px; color: #4d6051; line-height: 1.45; }
+#hostbackup-app.hb-compact .hb-dashboard .topbar-actions {
+  justify-content: flex-start;
+  margin-top: auto;
+  gap: 10px 14px;
+}
+#hostbackup-app.hb-compact .topbar-actions > form { max-width: 100%; flex-wrap: wrap; }
+#hostbackup-app.hb-compact .topbar-actions button { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+#hostbackup-app.hb-compact .hb-target-heading {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 17px;
+}
+#hostbackup-app.hb-compact .hb-target-state {
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 600;
+  border-radius: 16px;
+  background: #f1f3ef;
+  color: #46564a;
+  padding: 3px 10px;
+}
+#hostbackup-app.hb-compact .hb-target-state.is-readable { background: #e7f3df; color: #335c21; }
+#hostbackup-app.hb-compact .hb-target-path { font-size: 14px; }
+#hostbackup-app.hb-compact button.hb-target-settings { align-self: flex-start; margin-top: auto; }
+#hostbackup-app.hb-compact .overview-grid { gap: 12px; margin-bottom: 16px; }
+#hostbackup-app.hb-compact .overview-grid .overview-item { padding: 14px; background: #fafbf9; }
+#hostbackup-app.hb-compact .overview-grid .overview-label { color: #556756; font-size: 13px; font-weight: 500; }
+#hostbackup-app.hb-compact .overview-grid .overview-value { color: #203a28; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+#hostbackup-app.hb-compact .hb-live-strip {
+  top: var(--hb-nav-height, 65px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  color: #264722;
+  border-radius: 12px;
+}
+#hostbackup-app.hb-compact .hb-live-strip button { max-width: 100%; }
+#hostbackup-app.hb-compact .hb-live-strip span::before {
+  display: inline-block;
+  content: "";
+  width: 9px;
+  height: 9px;
+  background: currentColor;
+  border-radius: 50%;
+  margin-right: 8px;
+}
+#hostbackup-app.hb-compact .hb-live-strip progress { grid-column: 1 / -1; accent-color: var(--hb-green); }
+#hostbackup-app.hb-compact .hb-live-strip:is([data-state="unavailable"], [data-state="stale"]) {
+  background: #fff6e5;
+  color: #744811;
+  border-color: #e7cc9b;
+}
+@container (max-width: 825px) {
+  #hostbackup-app.hb-compact .hb-dashboard { grid-template-columns: minmax(0, 1fr); }
+  #hostbackup-app.hb-compact .overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+}
+@container (max-width: 520px) {
+  #hostbackup-app.hb-compact .topbar-actions > * { width: 100%; }
+  #hostbackup-app.hb-compact .topbar-actions button:not(.info-button) { flex: 1 1 0; }
+  #hostbackup-app.hb-compact .overview-grid .overview-item { padding: 10px; }
+  #hostbackup-app.hb-compact .overview-grid .overview-value { font-size: 14px; }
+}
+@media (max-width: 780px) {
+  #hostbackup-app.hb-compact .hb-live-strip { top: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 43%); padding: 8px 10px; }
+  #hostbackup-app.hb-compact .hb-live-strip button { min-width: 0; padding: 8px; font-size: 13px; }
+  #hostbackup-app.hb-compact .hb-dashboard { grid-template-columns: minmax(0, 1fr); }
+  #hostbackup-app.hb-compact .brand p { display: none; }
+}
+/* LoxBerry uses .wide for typography, the plugin uses it for grid spans. */
+#hostbackup-app.hb-compact #backup-settings .wide {
+  font: 400 13px/1.45 "Helvetica Neue", Arial, Helvetica, sans-serif;
+  letter-spacing: normal;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#hostbackup-app.hb-compact .settings-load-guard { gap: 10px; }
+#hostbackup-app.hb-compact .hb-settings-group {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border: 1px solid #d5e0cf;
+  border-radius: 9px;
+  background: #fff;
+}
+#hostbackup-app.hb-compact .hb-settings-group > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  min-height: 48px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: #30472b;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.4;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+#hostbackup-app.hb-compact .hb-settings-group > summary::-webkit-details-marker { display: none; }
+#hostbackup-app.hb-compact .hb-settings-group > summary::after {
+  content: "";
+  grid-column: 3;
+  grid-row: 1;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+#hostbackup-app.hb-compact .hb-settings-group[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+#hostbackup-app.hb-compact .hb-settings-group[open] > summary,
+#hostbackup-app.hb-compact .hb-settings-group > summary:hover { background: var(--hb-pale); }
+#hostbackup-app.hb-compact .hb-settings-group > summary:focus-visible { outline: 3px solid #14769a; outline-offset: 2px; }
+#hostbackup-app.hb-compact .hb-settings-hint {
+  text-align: right;
+  color: #52634e;
+  font-size: 13px;
+  font-weight: 400;
+}
+#hostbackup-app.hb-compact .hb-settings-group > .schedule-card {
+  padding: 0 14px 14px;
+  border: 0;
+  margin: 0;
+}
+#hostbackup-app.hb-compact .hb-settings-group > .schedule-card > * { margin-left: 0; margin-right: 0; }
+#hostbackup-app.hb-compact .hb-settings-group > .schedule-card > legend {
+  background: none;
+  border: 0;
+  padding: 12px 0 0;
+  max-width: 100%;
+  margin-bottom: 8px;
+  font-size: 14px;
+}
+#hostbackup-app.hb-compact .hb-settings-group > .schedule-card + .schedule-card { border-top: 1px solid #e3e9df; }
+@media (max-width: 760px) {
+  #hostbackup-app.hb-compact .hb-settings-group > summary {
+    grid-template-columns: minmax(0, 1fr) 14px;
+    gap: 2px 10px;
+    padding: 11px 12px;
+  }
+  #hostbackup-app.hb-compact .hb-settings-group > summary::after { grid-column: 2; grid-row: 1 / 3; }
+  #hostbackup-app.hb-compact .hb-settings-hint { text-align: left; }
+  #hostbackup-app.hb-compact .hb-settings-group > .schedule-card { padding: 0 10px 12px; }
+}
+/* The summary already repeats these plain legends. Leave them available
+   to assistive technology and retain legends containing help buttons. */
+#hostbackup-app.hb-compact #hb-settings-target > .schedule-card:first-of-type > legend,
+#hostbackup-app.hb-compact #hb-settings-scripts > .schedule-card > legend,
+#hostbackup-app.hb-compact #hb-settings-options > .schedule-card > legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+#hostbackup-app.hb-compact #hb-settings-target > .schedule-card:first-of-type,
+#hostbackup-app.hb-compact #hb-settings-scripts > .schedule-card,
+#hostbackup-app.hb-compact #hb-settings-options > .schedule-card { padding-top: 12px; }
+#hostbackup-app.hb-compact #hb-settings-schedule > .schedule-card > .settings-subtitle:first-of-type { display: none; }
+/* The navigation and live bar may wrap in the LoxBerry frame or at high zoom. */
+#hostbackup-app.hb-compact :is(section, details, summary, input, button, [tabindex]) {
+  scroll-margin-top: var(--hb-sticky-height, 80px);
+}
+#hostbackup-app.hb-compact :is(.hb-row-dialog, .hb-result-dialog) * { scroll-margin-top: 56px; }
+#hostbackup-app.hb-compact .section-shortcuts a { font-weight: 600; overflow-wrap: anywhere; }
+#hostbackup-app.hb-compact .section-shortcuts a:not([aria-current]):hover { background: #e7efdf; }
+#hostbackup-app.hb-compact :is(button, summary, a, input, select, textarea):focus-visible {
+  outline: 3px solid #23718a;
+  outline-offset: 2px;
+}
+#hostbackup-app.hb-compact button:not(.info-button, .danger, .primary, :disabled) {
+  border-color: #c3d1bf;
+  border-radius: 8px;
+  color: #36552f;
+  background: #fff;
+}
+#hostbackup-app.hb-compact button:not(.info-button, .danger, .primary, :disabled):hover { background: #edf4e9; }
+#hostbackup-app.hb-compact button:disabled { cursor: not-allowed; opacity: .6; }
+#hostbackup-app.hb-compact #backups { container-type: inline-size; }
+#hostbackup-app.hb-compact table:has(> #backup-list-body) {
+  width: 100%;
+  table-layout: fixed;
+}
+#hostbackup-app.hb-compact table:has(> #backup-list-body) thead th {
+  color: #344f30;
+  background: #edf3ea;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+#hostbackup-app.hb-compact table:has(> #backup-list-body) th:nth-child(1) { width: 16%; }
+#hostbackup-app.hb-compact table:has(> #backup-list-body) th:nth-child(2) { width: 17%; }
+#hostbackup-app.hb-compact table:has(> #backup-list-body) th:nth-child(4),
+#hostbackup-app.hb-compact table:has(> #backup-list-body) th:nth-child(5) { width: 9%; }
+#hostbackup-app.hb-compact table:has(> #backup-list-body) th:nth-child(6) { width: 13%; }
+#hostbackup-app.hb-compact table:has(> #backup-list-body) th:nth-child(8) { width: 15%; }
+#hostbackup-app.hb-compact #backup-list-body > tr > td {
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  border-color: #dce5d9;
+}
+#hostbackup-app.hb-compact #backup-list-body > tr:nth-child(odd) { background: #f8faf7; }
+#hostbackup-app.hb-compact #backup-list-body :is(code, .export-state, .backup-health, summary) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#hostbackup-app.hb-compact .hb-backup-details > summary {
+  list-style: none;
+  padding: 9px 10px;
+  text-align: center;
+  background: white;
+  border: 1px solid #bacdb3;
+  border-radius: 8px;
+  font-size: 14px;
+}
+#hostbackup-app.hb-compact .hb-backup-details > summary:hover { background: var(--hb-pale); }
+#hostbackup-app.hb-compact .hb-backup-details > summary::-webkit-details-marker { display: none; }
+#hostbackup-app.hb-compact .hb-row-dialog {
+  width: min(680px, calc(100% - 24px));
+  max-width: calc(100% - 24px);
+  max-height: 88vh;
+  max-height: 88dvh;
+  border: 1px solid #c4d6ba;
+  border-radius: 16px;
+  padding: 0 20px 20px;
+  margin: auto;
+  color: #203525;
+  background: #fff;
+  box-shadow: 0 12px 52px #14231938;
+  overscroll-behavior: contain;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#hostbackup-app.hb-compact dialog:not([open]) { display: none; }
+#hostbackup-app.hb-compact .hb-row-dialog::backdrop { background: rgba(21, 35, 26, .52); }
+html:has(#hostbackup-app.hb-compact dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
+#hostbackup-app.hb-compact .hb-dialog-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: #fff;
+  gap: 12px;
+  padding: 14px 0 6px;
+}
+#hostbackup-app.hb-compact .hb-dialog-heading h3 { margin: 0; font-size: 19px; line-height: 1.3; color: #203525; }
+#hostbackup-app.hb-compact .hb-dialog-heading button.hb-row-close {
+  flex: 0 0 42px;
+  height: 42px;
+  padding: 0;
+  font-size: 24px;
+}
+#hostbackup-app.hb-compact .hb-row-meta { font-size: 14px; color: #546458; margin: 0 0 16px; }
+#hostbackup-app.hb-compact .hb-row-dialog .row-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+#hostbackup-app.hb-compact .hb-row-dialog .row-actions > :not(form),
+#hostbackup-app.hb-compact .hb-row-dialog .delete-backup-form {
+  grid-column: 1 / -1;
+  margin: 0;
+  min-width: 0;
+}
+#hostbackup-app.hb-compact .hb-row-dialog .inline-form {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  margin: 0;
+}
+#hostbackup-app.hb-compact .hb-row-dialog button:not(.info-button, .hb-row-close) {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  font-weight: 600;
+  font-size: 14px;
+  hyphens: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+#hostbackup-app.hb-compact .hb-row-dialog :is(.info-button, .info-help) { flex: none; }
+#hostbackup-app.hb-compact .hb-row-dialog :is(.restore-test-record, .backup-extra-actions) {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid #dce5d9;
+  border-radius: 10px;
+}
+#hostbackup-app.hb-compact .hb-row-dialog .backup-extra-actions > summary,
+#hostbackup-app.hb-compact .hb-row-dialog .restore-test-record > summary {
+  padding: 12px 0;
+  cursor: pointer;
+  color: var(--hb-green);
+  font-weight: 600;
+  font-size: 14px;
+}
+#hostbackup-app.hb-compact .hb-row-dialog .backup-extra-actions[open] { padding-bottom: 10px; }
+#hostbackup-app.hb-compact .hb-row-dialog .backup-extra-actions > form + form { margin-top: 8px; }
+#hostbackup-app.hb-compact .hb-row-dialog .restore-test-record { margin-top: 10px; }
+#hostbackup-app.hb-compact .hb-row-dialog .restore-test-form { padding-bottom: 10px; grid-template-columns: minmax(0, 1fr); }
+#hostbackup-app.hb-compact .hb-row-dialog .delete-backup-form { border-top: 1px solid #e1e8df; padding-top: 12px; }
+#hostbackup-app.hb-compact .hb-result-dialog .report-table { table-layout: fixed; }
+#hostbackup-app.hb-compact .hb-result-dialog .report-table td { overflow-wrap: anywhere; }
+@container (max-width: 940px) {
+  #hostbackup-app.hb-compact table:has(> #backup-list-body),
+  #hostbackup-app.hb-compact #backup-list-body { display: block; }
+  #hostbackup-app.hb-compact table:has(> #backup-list-body) > thead { display: none; }
+  #hostbackup-app.hb-compact #backup-list-body > tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 12px;
+    border: 1px solid #dce5d9;
+    border-radius: 12px;
+    padding: 14px;
+    margin: 0 0 12px;
+  }
+  #hostbackup-app.hb-compact #backup-list-body > tr > td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+  #hostbackup-app.hb-compact #backup-list-body > tr > td[data-label]::before {
+    display: block;
+    content: attr(data-label);
+    font-size: 12px;
+    font-weight: 600;
+    color: #52634e;
+    margin-bottom: 3px;
+  }
+  #hostbackup-app.hb-compact #backup-list-body > tr > td:is([colspan], :last-child) { grid-column: 1 / -1; }
+  #hostbackup-app.hb-compact #backup-list-body > tr > td[data-label="Aktionen"]::before { display: none; }
+}
+@container (max-width: 550px) {
+  #hostbackup-app.hb-compact #backup-list-body > tr { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px; }
+  #hostbackup-app.hb-compact #backup-list-body > tr > td[data-label="ID"] { grid-column: 1 / -1; }
+}
+@media (max-width: 780px) {
+  #hostbackup-app.hb-compact :is(section, details, summary, input, button, [tabindex]) { scroll-margin-bottom: 110px; }
+  #hostbackup-app.hb-compact dialog :is(summary, input, button, [tabindex]) { scroll-margin-bottom: 10px; }
+  #hostbackup-app.hb-compact .section-shortcuts a { font-size: clamp(10px, 3.1vw, 12px); }
+}
+@media (max-width: 550px) {
+  #hostbackup-app.hb-compact .hb-row-dialog { padding: 0 12px 12px; }
+  #hostbackup-app.hb-compact .hb-row-dialog .row-actions { grid-template-columns: minmax(0, 1fr); }
+  #hostbackup-app.hb-compact .hb-dialog-heading h3 { font-size: 17px; }
+}
