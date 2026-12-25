@@ -305,6 +305,20 @@
   function capture(form) { names().forEach(function (name) { if (!form || controls(name).some(function (item) { return item.form === form; })) { initial[name] = controlState(controls(name)); delete changed[name]; } }); }
   function dirty() { return pendingDraft || Object.keys(changed).length > 0; }
   function readable(name, value) {
+    if (uiCompact) {
+      if (name === 'schedule_mode') return uiFrequency(value);
+      if (name === 'schedule_months' && value.split('\u001f').includes('*')) return 'Alle Monate';
+      if (name === 'schedule_weekdays' && value) return value.split('\u001f').map(function (day) {
+        return ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][Number(day)] || day;
+      }).join(', ');
+      if (/^(schedule_enabled|create_export_after_backup|include_runtime_logs|root_permission_ack|mail_notify_(enabled|success|failure|stopped|restore)|integrity_enabled)$/.test(name)) {
+        return value === '1' ? 'Ja' : 'Nein';
+      }
+      if (name === 'retention_mode') {
+        var select = controls(name)[0];
+        if (select && select.selectedOptions && select.selectedOptions.length) return select.selectedOptions[0].textContent;
+      }
+    }
     if (name === 'metadata_mode') return metadataLabel(value);
     if (name === 'backup_mode') return backupModeLabel(value);
     if (name === 'source_selection_json') { try { var selection = sourceSelection(value); return (selection.policy === 'legacy' ? 'Alle eingebundenen Laufwerke und Netzfreigaben' : 'Lokale Laufwerke; Netzfreigaben einzeln (empfohlen)') + ' · ' + Object.keys(selection.overrides).length + ' gespeicherte Ausnahmen'; } catch (ignore) { return 'Ungültige Auswahl – bitte prüfen'; } }
@@ -318,12 +332,17 @@
     if (!popup || !list) return;
     list.replaceChildren();
     Object.keys(changed).forEach(function (name) {
-      var item = el('li'), copy = el('span'), time = el('time', changed[name].at.toLocaleTimeString());
+      var item = el('li'), copy = el('span'), time = el('time', changed[name].at.toLocaleTimeString(uiCompact ? 'de-CH' : undefined));
       copy.append(el('strong', labels[name] || name), el('small', readable(name, changed[name].value)));
       time.dateTime = changed[name].at.toISOString(); item.append(copy, time); list.append(item);
     });
     if (pendingDraft) list.append(el('li', 'Nicht gespeicherte Eingaben aus dem vorherigen Versuch. Bitte prüfen und erneut speichern.'));
     popup.classList.toggle('is-visible', dirty()); popup.setAttribute('aria-hidden', dirty() ? 'false' : 'true');
+    if (uiNav) {
+      var settingsLink = uiNav.querySelector('a[href="#backup-settings"]');
+      settingsLink.classList.toggle('hb-dirty', dirty());
+      settingsLink.setAttribute('aria-label', dirty() && uiCompact ? 'Einstellungen – ungespeicherte Änderungen' : 'Einstellungen');
+    }
     byId('settings-change-title').textContent = 'Ungespeicherte Änderungen' + (Object.keys(changed).length ? ' (' + Object.keys(changed).length + ')' : '');
   }
   function onSettingChange(event) {
@@ -418,13 +437,690 @@
     } catch (error) { feedback(error.name === 'AbortError' ? 'Die Repository-Antwort dauert zu lange. Vor einem erneuten Versuch den Status prüfen.' : error.message, 'error', undefined, intent); }
     finally { repositoryWriting = false; setBusy(form, false); await loadRepositoryStatus(); }
   }
+  // Presentation only: reuse the real CGI controls, validation and requests.
+  // Native forms/anchors are unchanged when JavaScript or History is unavailable.
+  var uiSections = ['operational-overview', 'backups', 'backup-settings', 'task-monitor'];
+  var uiSection = uiSections[0], uiCompact = false, uiRestoring = false, uiHistoryReady = false;
+  var uiNav, uiSwitch, uiLive, uiLiveLabel, uiLiveBar, uiActiveTask = '', uiDialog, uiResultHome, uiPreflight, uiPreflightHome;
+  var uiInitialDetails = null, uiModalDepth = 0, uiChild = '';
+  var uiHistoryId = 'hostbackup-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+  function uiSectionOf(node) {
+    if (!node) return null;
+    if (node.closest('#restore-panel')) return 'backups';
+    if (node.closest('.wizard-panel')) return 'operational-overview';
+    return uiSections.find(function (id) { return byId(id).contains(node); }) || null;
+  }
+  function uiDetailsKey(details) {
+    if (details.id) return 'id:' + details.id;
+    var row = details.closest('#backup-list-body tr');
+    if (row) {
+      var input = row.querySelector('[name="backup_id"]');
+      if (!input) return null;
+      var type = details.className || 'details';
+      return 'row:' + input.value + ':' + type + ':' + all('details', row).filter(function (d) { return (d.className || 'details') === type; }).indexOf(details);
+    }
+    // Technical details within the visible report are a separate Back step.
+    // Include the report generation so no previous report's details are reused.
+    if (details.closest('#operation-result')) return 'report:' + reportSequence + ':' + all('details', byId('operation-result')).indexOf(details);
+    var section = uiSectionOf(details);
+    if (!section) return null;
+    var summary = details.querySelector(':scope > summary');
+    if (!summary) return null;
+    return section + ':' + (details.className || 'details') + ':' + summary.textContent.trim();
+  }
+  function uiSnapshot() {
+    var row = app.querySelector('.hb-backup-details[open]'), rowDialog = uiCurrentRow();
+    return { scope: uiHistoryId, step: uiStep, child: uiChild, row: row && uiDetailsKey(row), rowDepth: uiRowDepth,
+      rowScroll: rowDialog ? rowDialog.scrollTop : 0, reportScroll: uiDialog && uiDialog.open ? uiDialog.scrollTop : 0,
+      changes: !byId('settings-change-list').hidden, section: uiSection, modal: !!(uiDialog && uiDialog.open), modalDepth: uiModalDepth,
+      help: all('.info-help.is-open .info-bubble[id]').map(function (bubble) { return bubble.id; }),
+      details: all('details').map(function (d) { return [uiDetailsKey(d), d.open]; }).filter(function (e) { return e[0]; }),
+      scroll: root.scrollY };
+  }
+  function uiRemember() {
+    if (!uiCompact || !uiHistoryReady || uiRestoring) return;
+    root.history.replaceState(Object.assign({}, root.history.state, { hostbackupUI: uiSnapshot() }), '', root.location.href);
+  }
+  function uiPush(previous, key) {
+    if (!uiCompact || !uiHistoryReady || uiRestoring) return;
+    root.history.replaceState(Object.assign({}, root.history.state, { hostbackupUI: previous }), '', root.location.href);
+    uiStep = key || '';
+    var destination = new URL(root.location.href);
+    if (previous.section !== uiSection) destination.hash = uiSection;
+    root.history.pushState(Object.assign({}, root.history.state, { hostbackupUI: uiSnapshot() }), '', destination.href);
+  }
+  function uiApplySection(section) {
+    if (uiSections.indexOf(section) === -1) section = uiSections[0];
+    uiSection = section;
+    uiDashboardLayout();
+    uiSections.forEach(function (id) { byId(id).hidden = uiCompact && id !== section; });
+    var wizard = app.querySelector('.wizard-panel'); if (wizard) wizard.hidden = uiCompact && section !== uiSections[0];
+    var restore = byId('restore-panel'); if (restore) restore.classList.toggle('hb-other-section', uiCompact && section !== 'backups');
+    if (uiNav) all('a', uiNav).forEach(function (link) {
+      if (uiCompact && link.hash === '#' + section) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+  }
+  function uiNavigate(section, record) {
+    if (!uiCompact || !section || section === uiSection) return;
+    var previous = uiSnapshot();
+    if (section !== 'backups') {
+      all('.hb-backup-details[open]').forEach(function (details) { details.open = false; });
+      uiSyncRows(); uiRowDepth = 0;
+    }
+    uiApplySection(section);
+    root.scrollTo(0, 0);
+    if (record !== false) uiPush(previous);
+  }
+  function uiShowResult() {
+    if (!uiCompact || !uiDialog || uiDialog.open || !byId('operation-result').childElementCount) return;
+    var previous = uiSnapshot(), result = byId('operation-result');
+    uiDialog.append(result); uiDialog.showModal(); uiModalDepth = 0;
+    uiPush(previous);
+  }
+  function uiHideResult() {
+    if (!uiDialog || !uiDialog.open) return;
+    if (uiDialog.contains(byId('action-feedback'))) uiFeedbackDestination(null);
+    uiDialog.close(); uiModalDepth = 0;
+    uiSyncRows();
+    uiResultHome.after(byId('operation-result'));
+  }
+  function uiCloseResultStep() {
+    if (!uiCompact || !uiDialog || !uiDialog.open) return false;
+    if (root.history.state && root.history.state.hostbackupUI && root.history.state.hostbackupUI.modal) root.history.go(-1 - uiModalDepth);
+    else { setView('operation-result', false, true); }
+    return true;
+  }
+  function uiRestore(event) {
+    var state = event.state && event.state.hostbackupUI;
+    if (!uiCompact || !state || uiSections.indexOf(state.section) === -1 || !Array.isArray(state.details)) return;
+    // A native CGI navigation may reconstruct the page. Routes and disclosure
+    // state can be restored then, but never reopen an old report payload.
+    var sameDocument = state.scope === uiHistoryId;
+    uiStep = state.step || '';
+    uiRowDepth = Number.isInteger(state.rowDepth) ? Math.max(0, state.rowDepth) : 0;
+    var reopenReport = sameDocument && state.modal;
+    navigationEpoch += 1; uiRestoring = true;
+    try {
+      if (!reopenReport && uiDialog.open) { reportSequence += 1; setView('operation-result', false, true); }
+      uiApplySection(state.section);
+      var saved = new Map(state.details);
+      all('details').forEach(function (details) {
+        var key = uiDetailsKey(details);
+        // Do not reopen a disclosure that the backend marked unavailable.
+        if (key && saved.has(key) && !details.hidden && details.open !== saved.get(key)) details.open = saved.get(key);
+      });
+      if (!byId('backup-list-body').querySelector('.row-actions')) uiInitialDetails = saved;
+      uiSyncRows();
+      uiChangeList(!!state.changes && dirty());
+      if (reopenReport && byId('operation-result').childElementCount) { setView('operation-result', true, false); uiShowResult(); uiModalDepth = Number.isInteger(state.modalDepth) ? Math.max(0, state.modalDepth) : 0; }
+      var openHelp = new Set(sameDocument && Array.isArray(state.help) ? state.help : []);
+      all('.info-help').forEach(function (help) {
+        var bubble = help.querySelector('.info-bubble[id]'), info = help.querySelector('.info-button');
+        if (!bubble || !info) return;
+        var shown = openHelp.has(bubble.id); help.classList.toggle('is-open', shown); info.setAttribute('aria-expanded', shown ? 'true' : 'false');
+        if (shown) positionInfoBubble(help);
+      });
+      var dialog = uiCurrentRow();
+      if (dialog) dialog.scrollTop = state.rowScroll || 0;
+      if (uiDialog.open) uiDialog.scrollTop = state.reportScroll || 0;
+      if (sameDocument && state.recentFocus && uiSection === 'operational-overview') {
+        var recent = all('.hb-recent-row').find(function (button) { return button.dataset.backupId === state.recentFocus; });
+        if (recent) recent.focus({ preventScroll: true });
+      }
+      root.scrollTo(0, state.scroll || 0);
+    } finally { uiRestoring = false; }
+  }
+  // The dialog hosts the original forms, including server-side disabled states.
+  // Keep row identity and the native GET destinations intact across list refreshes.
+  var uiRowDepth = 0, uiStep = '', uiFeedbackHome, uiInitialRowScroll = 0;
+  function uiCurrentRow() { return app.querySelector('.hb-row-dialog[open]'); }
+  function uiFeedbackDestination(dialog) {
+    var message = byId('action-feedback');
+    if (dialog) {
+      if (message.parentNode !== dialog) dialog.insertBefore(message, dialog.querySelector('.row-actions, #operation-result'));
+    } else if (uiFeedbackHome && message.closest('dialog')) uiFeedbackHome.after(message);
+  }
+  function uiSyncRows() {
+    if (!uiCompact) return;
+    all('.hb-backup-details').forEach(function (details) {
+      var dialog = details.querySelector('.hb-row-dialog');
+      var show = details.open && uiSection === 'backups';
+      if (show && !dialog.open && !uiDialog.open) {
+        dialog.showModal();
+        dialog.scrollTop = 0;
+      } else if (!show && dialog.open) {
+        if (dialog.contains(byId('action-feedback'))) uiFeedbackDestination(null);
+        dialog.close();
+      }
+    });
+  }
+  function uiBackIf(key) {
+    var state = root.history.state && root.history.state.hostbackupUI;
+    if (!uiCompact || !state || state.scope !== uiHistoryId || !key || key !== state.step) return false;
+    root.history.back();
+    return true;
+  }
+  function uiCloseRow(details) {
+    var state = root.history.state && root.history.state.hostbackupUI;
+    if (state && state.scope === uiHistoryId && state.row === uiDetailsKey(details)) {
+      root.history.go(-1 - uiRowDepth);
+    } else {
+      details.open = false; uiSyncRows(); uiRemember();
+    }
+  }
+  function uiDisclosureStep(previous, node, key) {
+    if (uiDialog.open && uiDialog.contains(node)) uiModalDepth += 1;
+    else if (node.closest('.hb-row-dialog')) uiRowDepth += 1;
+    uiPush(previous, key);
+  }
+  function uiChangeList(open) {
+    var button = byId('settings-change-toggle');
+    byId('settings-change-list').hidden = !open;
+    button.setAttribute('aria-expanded', open ? 'true' : 'false');
+    button.textContent = open ? 'Details ausblenden' : 'Details anzeigen';
+  }
+  function uiFormatCell(cell, format) {
+    var node = cell && cell.firstChild;
+    if (!node || node.nodeType !== 3) return;
+    var raw = node.textContent.trim(), value = format(raw);
+    if (value && value !== raw) {
+      var label = el('span', value, 'hb-cell-label');
+      label.title = node.textContent;
+      node.replaceWith(label);
+    }
+  }
+  function uiEnhanceRows(target) {
+    if (!uiHistoryReady || !uiCompact) return;
+    all('#backup-list-body .row-actions', target).forEach(function (actions) {
+      var row = actions.closest('tr'), id = row && row.querySelector('[name="backup_id"]');
+      if (!id || actions.closest('.hb-backup-details')) return;
+      var status = row.querySelector('[data-label="Status"]'), date = row.querySelector('[data-label="Fertiggestellt"]');
+      uiFormatCell(status, function (state) {
+        return ({complete: 'Abgeschlossen', complete_with_warnings: 'Mit Hinweisen', stopped: 'Gestoppt', failed: 'Fehlgeschlagen', interrupted: 'Unterbrochen'})[state];
+      });
+      uiFormatCell(date, uiDisplayDate);
+      // A running backup must retain its direct link to progress.
+      if (row.hasAttribute('data-live-backup')) return;
+      var disclosure = el('details', undefined, 'hb-backup-details');
+      var summary = el('summary', 'Details und Aktionen');
+      summary.setAttribute('aria-haspopup', 'dialog');
+      var dialog = el('dialog', undefined, 'hb-row-dialog');
+      var header = el('div', undefined, 'hb-dialog-heading'), close = el('button', '×', 'hb-row-close');
+      var name = 'Backup · ' + (date && date.textContent.trim() || id.value);
+      dialog.setAttribute('aria-label', name);
+      close.type = 'button'; close.dataset.role = 'none'; close.setAttribute('aria-label', 'Backup-Details schliessen');
+      close.addEventListener('click', function () { uiCloseRow(disclosure); });
+      dialog.addEventListener('cancel', function (event) {
+        event.preventDefault();
+        if (uiRowDepth) root.history.back(); else uiCloseRow(disclosure);
+      });
+      var info = ['ID ' + id.value];
+      var health = status && status.querySelector('.backup-health');
+      if (health) info.push(health.textContent.trim());
+      ['Host', 'Grösse'].forEach(function (key) {
+        var cell = row.querySelector('[data-label="' + key + '"]');
+        if (cell && cell.textContent.trim()) info.push(cell.textContent.trim());
+      });
+      header.append(el('h3', name), close);
+      actions.before(disclosure); disclosure.append(summary, dialog);
+      dialog.append(header, el('p', info.join(' · '), 'hb-row-meta'), actions);
+    });
+    if (uiInitialDetails && byId('backup-list-body').querySelector('.hb-backup-details')) {
+      all('#backup-list-body details').forEach(function (details) { var key = uiDetailsKey(details); if (uiInitialDetails.has(key) && !details.hidden) details.open = uiInitialDetails.get(key); });
+      uiInitialDetails = null; uiSyncRows();
+      if (uiCurrentRow()) uiCurrentRow().scrollTop = uiInitialRowScroll;
+      uiInitialRowScroll = 0; uiRemember();
+    }
+  }
+  function uiMeasureBar() {
+    if (!uiCompact) return;
+    var top = root.getComputedStyle(uiNav).position === 'fixed' ? 0 : uiNav.offsetHeight;
+    app.style.setProperty('--hb-nav-height', top + 'px');
+    app.style.setProperty('--hb-sticky-height', (top + uiLive.offsetHeight + 12) + 'px');
+  }
+  // Only return through browser history for a GET that originated in this
+  // same tab and row. Bookmarks and links from other sites close in place.
+  function uiRememberChild(form) {
+    if (!uiCompact || !form.dataset.returnAnchor || !form.closest('.hb-row-dialog[open]')) return;
+    var field = form.elements.browse_id || form.elements.restore_id;
+    if (field) uiChildLink(form.dataset.returnAnchor, field.value);
+  }
+  function uiChildLink(child, id) {
+    uiRemember();
+    try {
+      root.sessionStorage.setItem('hostbackup-child', JSON.stringify({ from: root.location.href.split('#')[0], child: child, id: id }));
+    } catch (ignore) {}
+  }
+  function uiChildOrigin() {
+    try {
+      var previous = JSON.parse(root.sessionStorage.getItem('hostbackup-child'));
+      root.sessionStorage.removeItem('hostbackup-child');
+      if (entry && entry.type === 'back_forward' && root.history.state && root.history.state.hostbackupUI) {
+        return root.history.state.hostbackupUI.child || '';
+      }
+      if (!previous || previous.from !== document.referrer || root.history.length < 2 || !entry || entry.type !== 'navigate') return '';
+      var field = previous.child === 'backup-browser' ? 'browse_id' : 'restore_id';
+      if (previous.child === root.location.hash.slice(1) && new URL(root.location.href).searchParams.get(field) === previous.id) return previous.child;
+    } catch (ignore) {}
+    return '';
+  }
+  function uiSettingsError(error, intent) {
+    if (uiCompact && mayReveal(intent)) {
+      uiNavigate('backup-settings');
+      var values = states();
+      var mode = values.metadata_mode === 'portable-archive' && values.backup_mode === 'snapshot';
+      byId(mode ? 'hb-settings-mode' : 'hb-settings-schedule').open = true;
+    }
+    feedback(error, 'warning', undefined, intent);
+  }
+  function uiFrequency(mode) {
+    return ({daily: 'Täglich', weekly: 'Wöchentlich', monthly: 'Monatlich'})[mode] || 'Aktiv';
+  }
+  function uiSetupSettings() {
+    var form = byId('settings-save-form'), groups = [];
+    // Retain the original cards, disabled guard, form owners and listeners.
+    // Never clone fields: pending drafts and separately submitted controls
+    // (repository, maintenance) must survive switching either way.
+    function field(name) { return form.querySelector('[name="' + name + '"]'); }
+    function selected(name) {
+      var input = form.querySelector('[name="' + name + '"]:checked');
+      return input ? input.value : '';
+    }
+    function group(id, title, members, describe) {
+      var cards = members.map(function (name) { return field(name).closest('.schedule-card'); });
+      var details = el('details', undefined, 'hb-settings-group'), summary = el('summary');
+      details.id = 'hb-settings-' + id;
+      details.open = id === 'target';
+      var hint = el('span', undefined, 'hb-settings-hint');
+      summary.append(el('span', title), hint);
+      details.append(summary);
+      groups.push({ details: details, cards: cards, refresh: function () { hint.textContent = describe(); } });
+    }
+    group('target', 'Backup-Ziel und Datenquellen', ['backup_root', 'source_selection_json'], function () {
+      return field('backup_root').value.trim() || 'Noch kein Ziel gewählt';
+    });
+    group('mode', 'Sicherungsverfahren und Sicherungsart', ['metadata_mode', 'backup_mode'], function () {
+      return metadataLabel(selected('metadata_mode')) + ' · ' + backupModeLabel(selected('backup_mode'));
+    });
+    group('schedule', 'Zeitplan', ['schedule_enabled'], function () {
+      if (!field('schedule_enabled').checked) return 'Automatische Backups aus';
+      return uiFrequency(selected('schedule_mode')) + ' · ' + (field('schedule_time').value || 'Startzeit fehlt');
+    });
+    group('scripts', 'Skripte und Ausschlüsse', ['pre_backup_hook'], function () {
+      return field('include_runtime_logs').checked ? 'Flüchtige Diagnoseprotokolle eingeschlossen' : 'Flüchtige Diagnoseprotokolle ausgeschlossen';
+    });
+    group('options', 'Optionen und Freigaben', ['root_permission_ack'], function () {
+      return field('root_permission_ack').checked ? 'Dienste, Mail und Wartung' : 'Root-Freigabe erforderlich';
+    });
+    function refresh(event) {
+      if (uiCompact) groups.forEach(function (item) {
+        if (item.details.contains(event.target)) item.refresh();
+      });
+    }
+    form.addEventListener('input', refresh);
+    form.addEventListener('change', refresh);
+    // Native form validation also runs for controls inside closed details.
+    // Reveal each invalid control before the browser focuses the first one.
+    form.addEventListener('invalid', function (event) {
+      if (!uiCompact) return;
+      uiNavigate('backup-settings');
+      for (var node = event.target.parentElement; node && node !== form; node = node.parentElement) {
+        if (node.tagName === 'DETAILS') node.open = true;
+      }
+    }, true);
+    return function (compact) {
+      groups.forEach(function (item) {
+        var details = item.details;
+        if (compact) {
+          if (!details.parentNode) {
+            item.cards[0].before(details);
+            item.cards.forEach(function (card) { details.append(card); });
+          }
+          item.refresh();
+        } else if (details.parentNode) {
+          item.cards.forEach(function (card) { details.before(card); });
+          details.remove();
+        }
+      });
+    };
+  }
+  // The dashboard moves the existing form (including CGI flags and CSRF token).
+  // Keep the native home and server-side disabled state for the classic layout.
+  var uiDashboard, uiLastOverview, uiOverviewLost = false;
+  function uiDashboardLayout() {
+    if (!uiHistoryReady) return;
+    if (!uiDashboard) {
+      var actions = app.querySelector('.topbar-actions'), start = actions.querySelector('button[type="submit"]');
+      var panel = el('div', undefined, 'hb-dashboard'), lead = el('div', undefined, 'hb-dashboard-lead');
+      var title = el('h3', undefined, 'hb-dashboard-title'), note = el('p', undefined, 'hb-dashboard-note');
+      var target = el('div', undefined, 'hb-dashboard-target'), heading = el('div', undefined, 'hb-target-heading');
+      var badge = el('span', undefined, 'hb-target-state'), path = el('p', undefined, 'hb-target-path');
+      var settings = el('button', 'Ziel und Einstellungen', 'hb-target-settings');
+      settings.type = 'button'; settings.dataset.role = 'none';
+      settings.addEventListener('click', function () {
+        uiNavigate('backup-settings');
+        var targetGroup = byId('hb-settings-target');
+        targetGroup.open = true;
+        targetGroup.querySelector('summary').focus({ preventScroll: true });
+        uiRemember();
+      });
+      var capacity = el('div', undefined, 'hb-capacity'), meter = el('meter'), usage = el('span'), free = el('span');
+      meter.max = 100; meter.setAttribute('aria-label', 'Belegung des gesamten Backup-Ziels');
+      capacity.append(usage, free, meter); capacity.hidden = true;
+      heading.append(el('strong', 'Backup-Ziel'), badge);
+      target.append(heading, path, capacity, settings); lead.append(title, note); panel.append(lead, target);
+      byId('overview-values').before(panel);
+      var recent = el('section', undefined, 'hb-recent'), header = el('div', undefined, 'hb-recent-header');
+      var showAll = el('button', 'Alle anzeigen'), rows = el('div');
+      showAll.type = 'button'; showAll.dataset.role = 'none';
+      showAll.addEventListener('click', function () { uiNavigate('backups'); });
+      header.append(el('h3', 'Letzte Sicherungen'), showAll);
+      recent.append(header, rows); recent.hidden = true;
+      byId('overview-details').before(recent);
+      uiDashboard = { panel: panel, lead: lead, title: title, note: note, path: path, badge: badge,
+        capacity: capacity, meter: meter, usage: usage, free: free, recent: recent, rows: rows,
+        home: actions.parentNode, actions: actions, start: start, disabled: start.disabled,
+        preview: uiPreflight.querySelector('button') };
+    }
+    var home = uiCompact ? uiDashboard.lead : uiDashboard.home;
+    if (uiDashboard.actions.parentNode !== home) home.append(uiDashboard.actions);
+    uiDashboard.panel.hidden = !uiCompact;
+    if (uiDashboard.compact !== uiCompact) {
+      uiDashboard.compact = uiCompact;
+      uiRenderOverviewValues();
+    }
+    uiRenderDashboard();
+  }
+  // Display the recorded LoxBerry wall clock, even in a different browser zone.
+  function uiDisplayDate(value) {
+    if (!uiCompact || !value) return value;
+    return String(value).replace(/^(\d{4})-(\d{2})-(\d{2})[T ](\d\d:\d\d)(?::\d\d(?:\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$/, function (_, y, m, d, time, zone) {
+      return d + '.' + m + '.' + y + ' · ' + time + (zone === 'Z' ? ' UTC' : zone ? ' UTC' + zone : '');
+    });
+  }
+  function uiCapacity(target) {
+    var view = uiDashboard, used = target.used_bytes, total = target.total_bytes;
+    var free = target.free_bytes;
+    if (!Number.isFinite(free) && Number.isFinite(target.available_mb)) free = target.available_mb * 1048576;
+    // Filesystems can reserve blocks. Neither free nor used is inferred from the other.
+    var known = Number.isFinite(total) && total > 0 && Number.isFinite(used) && used >= 0 && used <= total;
+    var percent = known ? 100 * (used / total) : 0;
+    view.capacity.hidden = !target.configured || !target.readable;
+    view.free.textContent = Number.isFinite(free) && free >= 0 ? byteLabel(free) + ' frei' : 'Freier Speicher unbekannt';
+    view.meter.hidden = view.usage.hidden = !known;
+    view.meter.value = percent;
+    view.meter.classList.toggle('is-high', percent >= 90);
+    view.usage.textContent = known ? percent.toLocaleString('de-CH', { maximumFractionDigits: 1 }) + ' % belegt' : '';
+    view.meter.title = known ? byteLabel(used) + ' von ' + byteLabel(total) + ' belegt' : '';
+  }
+  async function uiOpenRecent(event) {
+    var button = event.currentTarget, id = button.dataset.backupId, intent = navigation(button);
+    if (button.hasAttribute('aria-busy') || backupListTargetWrites) return;
+    var epoch = backupListTargetEpoch;
+    button.setAttribute('aria-busy', 'true');
+    // Get the current, server-authorised actions. A missing/deleted entry must
+    // never open an old row, even when the list still shows cached data.
+    var loaded = await fragment('backup-list', byId('backup-list-body'));
+    button.removeAttribute('aria-busy');
+    if (!mayReveal(intent) || !uiCompact || uiSection !== 'operational-overview' ||
+        epoch !== backupListTargetEpoch || !button.isConnected || uiDashboard.recent.hidden) return;
+    var matches = loaded && all('#backup-list-body .hb-backup-details').filter(function (details) {
+      var input = details.querySelector('[name="backup_id"]');
+      return input && input.value === id;
+    });
+    if (!matches || matches.length !== 1) {
+      feedback(loaded ? 'Diese Sicherung ist nicht mehr verfügbar. Bitte prüfe die Backup-Liste.' :
+        'Die Backup-Liste konnte nicht aktualisiert werden. Bitte versuche es erneut.', 'warning', undefined, intent);
+      overview(); return;
+    }
+    // The shortcut represents one history step, including the section switch.
+    var previous = uiSnapshot(), details = matches[0];
+    previous.recentFocus = id;
+    uiApplySection('backups'); details.open = true; uiRowDepth = 0;
+    uiSyncRows(); uiPush(previous, uiDetailsKey(details));
+  }
+  function uiRecentBackups(data) {
+    var view = uiDashboard, target = data.target || {};
+    var recent = uiCompact && target.readable && target.configured && Array.isArray(data.recent_backups) ?
+      data.recent_backups.filter(function (item) { return item && validReportBackupId(item.backup_id) &&
+        (item.validation === 'ok' || item.validation === 'warning'); }).slice(0, 3) : [];
+    view.recent.hidden = !recent.length;
+    // Preserve focus across the regular overview poll.
+    var key = JSON.stringify([target.path, recent]);
+    if (key === view.recentKey) return;
+    view.recentKey = key;
+    view.rows.replaceChildren();
+    recent.forEach(function (item) {
+      var button = el('button', undefined, 'hb-recent-row');
+      button.type = 'button'; button.dataset.role = 'none'; button.dataset.backupId = item.backup_id;
+      button.setAttribute('aria-haspopup', 'dialog');
+      var mode = item.mode === 'snapshot' ? 'Platzsparender Stand' : item.mode === 'full' ? 'Vollbackup' : 'Backup';
+      var size = Number.isFinite(item.size_bytes) && item.size_bytes >= 0 ? ' · ' + byteLabel(item.size_bytes) : '';
+      var name = el('strong', uiDisplayDate(item.finished_at) || item.backup_id);
+      name.title = item.backup_id;
+      var state = el('span', item.validation === 'warning' ? 'Mit Hinweisen' : 'Erfolgreich', 'hb-recent-state');
+      state.dataset.result = item.validation;
+      var arrow = el('span', '›', 'hb-recent-arrow'); arrow.setAttribute('aria-hidden', 'true');
+      button.append(name, el('span', mode + size, 'hb-recent-info'), state, arrow);
+      button.addEventListener('click', uiOpenRecent);
+      view.rows.append(button);
+    });
+  }
+  function uiSavedRetention(policy) {
+    if (policy && policy.mode === 'count' && Number.isInteger(policy.count) && policy.count > 0)
+      return policy.count + (policy.count === 1 ? ' Stand' : ' Stände');
+    if (policy && policy.mode === 'gfs' && [policy.daily, policy.weekly, policy.monthly].every(function (v) { return Number.isInteger(v) && v >= 0; }))
+      return policy.daily + ' täglich · ' + policy.weekly + ' wöchentlich · ' + policy.monthly + ' monatlich';
+    return 'Unbekannt';
+  }
+  function appendOverviewValues(container, items, compact) {
+    items.forEach(function (item) {
+      var card = el('div', undefined, 'overview-item'), label = el('strong', item[0] + (compact ? '' : ': '), 'overview-label');
+      var value = el('span', compact ? uiDisplayDate(item[1]) : String(item[1]), 'overview-value');
+      if (compact) value.title = String(item[1]);
+      if (item[3]) value.dataset.result = item[3];
+      card.append(label, value);
+      if (item[2]) card.append(el('span', item[2], 'hb-overview-note'));
+      container.append(card);
+    });
+  }
+  function uiRenderOverviewValues() {
+    var container = byId('overview-values'), data = !uiOverviewLost && !backupListTargetWrites && uiLastOverview;
+    var target = data && data.target || {};
+    if (uiDashboard) {
+      uiCapacity(target);
+      uiRecentBackups(data || {});
+    }
+    if (!data) {
+      container.textContent = uiOverviewLost ? 'Übersicht momentan nicht erreichbar. Sie wird erneut geladen.' : 'Übersicht wird geladen …';
+      byId('overview-detail-values').replaceChildren();
+      return;
+    }
+    var next = data.next_run && (data.next_run.local || data.next_run.note) || 'Zeitplan deaktiviert';
+    container.replaceChildren();
+    if (!uiCompact) {
+      var active = data.active_task && typeof data.active_task === 'object' ? data.active_task.task : data.active_task;
+      appendOverviewValues(container, [['Letztes erfolgreiches Backup', data.last_success ? data.last_success.finished_at || data.last_success.backup_id : 'Noch keines bekannt'],
+        ['Nächster Termin', next], ['Aktueller Vorgang', active ? taskName(active) : 'Keiner'],
+        ['Freier Speicher am Ziel', target.readable && target.available_mb != null && target.available_mb >= 0 ? byteLabel(target.available_mb * 1048576) : 'Momentan nicht ermittelbar']]);
+      return;
+    }
+    var readable = target.configured && target.readable;
+    var count = readable && Number.isInteger(data.backup_count) && data.backup_count >= 0 ? data.backup_count : 'Unbekannt';
+    var check = readable && data.last_validation, status = check && check.status;
+    var result = status === 'ok' ? 'Erfolgreich' : status === 'warning' ? 'Mit Hinweisen' : status === 'error' ? 'Fehlgeschlagen' :
+      count === 0 ? 'Noch keine' : 'Unbekannt';
+    var date = check && (uiDisplayDate(check.checked_at) || (check.finished_at && 'Backup vom ' + uiDisplayDate(check.finished_at)));
+    appendOverviewValues(container, [['Nächster Termin', next], ['Sicherungsstände', count],
+      ['Letzte Abschlussprüfung', result, date, status], ['Aufbewahrung', uiSavedRetention(data.retention)]], true);
+  }
+  function uiRenderDashboard() {
+    var view = uiDashboard;
+    if (!view) return;
+    var blocked = uiCompact && ((!uiLastOverview && !uiOverviewLost) || !!uiActiveTask || busyForms.has(view.start.form));
+    view.start.disabled = view.disabled || blocked;
+    view.preview.disabled = blocked || view.preview.dataset.pending === '1';
+    if (!uiCompact) return;
+    var data = !uiOverviewLost && uiLastOverview || {}, target = data.target || {};
+    var unavailable = uiOverviewLost || !uiLastOverview;
+    var title, note, warning = true;
+    if (uiActiveTask) {
+      title = taskName(uiActiveTask) + (uiLive.dataset.state === 'unavailable' ? ' · Status offen' : ' ' + taskStateLabel(uiLive.dataset.state));
+      note = 'Den aktuellen Stand findest du im Live-Status.';
+      warning = /^(unavailable|stale)$/.test(uiLive.dataset.state);
+    } else if (unavailable) {
+      title = uiOverviewLost ? 'Übersicht nicht erreichbar' : 'Übersicht wird geladen …';
+      note = uiOverviewLost ? 'Die Abfrage wird automatisch wiederholt.' : '';
+      warning = uiOverviewLost;
+    } else if (data.pending_service_recovery) {
+      title = 'Wiederanlauf ausstehend'; note = 'Bitte prüfe die offenen Dienste weiter unten.';
+    } else if (!target.configured) {
+      title = 'Backup-Ziel einrichten'; note = 'Wähle in den Einstellungen den Speicherort für deine Sicherungen.';
+    } else if (!target.readable) {
+      title = 'Backup-Ziel nicht lesbar'; note = 'Prüfe die Verbindung und die Einstellungen für das Backup-Ziel.';
+    } else if (data.last_failure && !data.last_failure_acknowledged) {
+      title = 'Fehlerhinweis vorhanden'; note = 'Die Einzelheiten zum protokollierten Fehler findest du weiter unten.';
+    } else if (data.last_validation && data.last_validation.status === 'error') {
+      title = 'Abschlussprüfung fehlgeschlagen'; note = 'Prüfe die Einzelheiten unter Backups.';
+    } else if (data.last_success) {
+      warning = data.last_success.validation === 'warning';
+      title = warning ? 'Gesichert mit Hinweisen' : 'Erfolgreich gesichert';
+      note = uiDisplayDate(data.last_success.finished_at) || data.last_success.backup_id || '';
+    } else {
+      title = 'Erstes Backup vorbereiten'; note = 'Prüfe vor dem Start die gespeicherten Einstellungen.'; warning = false;
+    }
+    view.lead.classList.toggle('has-warning', warning);
+    view.title.textContent = title; view.note.textContent = note; view.note.hidden = !note;
+    view.badge.textContent = unavailable ? 'Status offen' : !target.configured ? 'Nicht eingerichtet' : target.readable ? 'Lesbar' : 'Nicht lesbar';
+    view.badge.classList.toggle('is-readable', !unavailable && !!target.configured && !!target.readable);
+    view.path.textContent = target.configured && target.path ? target.path : 'Kein Zielpfad verfügbar';
+  }
+  function uiUpdateLive(active, state, phase) {
+    if (!uiLive) return;
+    if (!active || /^(finished|failed|cleanup_failed|stopped|interrupted)$/.test(state)) {
+      uiActiveTask = ''; uiLive.hidden = true;
+      uiLiveBar.hidden = true; uiLiveBar.removeAttribute('value');
+    } else {
+      if (active === uiActiveTask && !state) return; // A summary cannot replace detailed task status.
+      state = state === 'error' ? 'unavailable' : state || 'running';
+      if (active !== uiActiveTask || state !== 'running') {
+        uiLiveBar.hidden = true; uiLiveBar.removeAttribute('value');
+      }
+      uiActiveTask = active;
+      uiLive.dataset.state = state;
+      var label = taskName(active) + ' · ' + (state === 'unavailable' ? 'Status momentan nicht erreichbar' : taskStateLabel(state));
+      if (phase && state === 'running') label += ' – ' + phaseLabel(phase);
+      if (uiLiveLabel.textContent !== label) uiLiveLabel.textContent = label;
+      uiLive.hidden = !uiCompact;
+    }
+    uiRenderDashboard();
+  }
+  function uiInitialize() {
+    if (!root.history || !root.history.pushState || !root.HTMLDialogElement || !root.HTMLDialogElement.prototype.showModal) return;
+    var setSettingsLayout = uiSetupSettings();
+    uiChild = uiChildOrigin();
+    uiFeedbackHome = document.createComment('Meldung');
+    byId('action-feedback').before(uiFeedbackHome);
+    uiNav = app.querySelector('.section-shortcuts');
+    uiSwitch = el('button', 'Alle Bereiche anzeigen', 'hb-layout-switch');
+    uiSwitch.type = 'button'; uiSwitch.dataset.role = 'none';
+    uiNav.append(uiSwitch);
+    uiLive = el('div', undefined, 'hb-live-strip'); uiLive.hidden = true;
+    uiLiveLabel = el('span', ''); uiLiveLabel.setAttribute('role', 'status');
+    var liveButton = el('button', 'Live-Status öffnen'); liveButton.type = 'button'; liveButton.dataset.role = 'none';
+    uiLiveBar = el('progress'); uiLiveBar.max = 100; uiLiveBar.hidden = true; uiLiveBar.setAttribute('aria-label', 'Fortschritt des aktuellen Schritts, nicht des Gesamtvorgangs');
+    uiLive.append(uiLiveLabel, liveButton, uiLiveBar); uiNav.after(uiLive);
+    var syncProgress = function () {
+      var bar = currentTask && currentTask === uiActiveTask ?
+        byId(currentTask.startsWith('verify-') ? 'integrity-progress' : 'backup-progress') : null;
+      var known = uiLive.dataset.state === 'running' && bar && !bar.hidden && !bar.closest('.task-progress-panel').hidden && bar.hasAttribute('value');
+      uiLiveBar.hidden = !known;
+      if (known) uiLiveBar.value = bar.value; else uiLiveBar.removeAttribute('value');
+    };
+    var progressObserver = new MutationObserver(syncProgress);
+    ['backup-progress-panel','integrity-progress-panel'].forEach(function (id) { progressObserver.observe(byId(id), {subtree:true,attributes:true,attributeFilter:['hidden','value']}); });
+    uiPreflight = app.querySelector('[data-load-action="backup-preview"]').closest('.action-with-help');
+    uiPreflightHome = document.createComment('Vorprüfung: ursprüngliche Position'); uiPreflight.before(uiPreflightHome);
+    uiDialog = el('dialog', undefined, 'hb-result-dialog'); uiDialog.setAttribute('aria-label', 'Prüfergebnis');
+    uiResultHome = document.createComment('Prüfergebnis: ursprüngliche Position');
+    byId('operation-result').before(uiResultHome); app.append(uiDialog);
+    uiDialog.addEventListener('cancel', function (event) {
+      event.preventDefault();
+      if (uiModalDepth) root.history.back(); else uiCloseResultStep();
+    });
+    if (root.ResizeObserver) {
+      var observer = new root.ResizeObserver(uiMeasureBar);
+      observer.observe(uiNav); observer.observe(uiLive);
+    } else root.addEventListener('resize', uiMeasureBar);
+    liveButton.addEventListener('click', function () { if (uiActiveTask) selectTask(uiActiveTask, true); else uiNavigate('task-monitor'); });
+    var classic = false; try { classic = root.sessionStorage.getItem('hostbackup-layout') === 'classic'; } catch (ignore) {}
+    uiCompact = !classic; uiHistoryReady = true;
+    function layout() {
+      app.classList.toggle('hb-compact', uiCompact);
+      setSettingsLayout(uiCompact);
+      uiSwitch.textContent = uiCompact ? 'Alle Bereiche anzeigen' : 'Kompakte Ansicht';
+      var logLink = uiNav.querySelector('a[href="#task-monitor"]'); logLink.textContent = uiCompact ? 'Protokolle' : 'Live-Status';
+      (uiCompact ? uiSections : [uiSections[0],uiSections[3],uiSections[1],uiSections[2]]).forEach(function (id) { uiNav.insertBefore(uiNav.querySelector('a[href="#' + id + '"]'), uiSwitch); });
+      uiApplySection(uiSection);
+      renderDirty();
+      if (uiCompact) { uiEnhanceRows(app); app.querySelector('.topbar-actions').prepend(uiPreflight); }
+      else {
+        uiPreflightHome.after(uiPreflight);
+        all('.hb-backup-details').forEach(function (d) { d.before(d.querySelector('.row-actions')); d.remove(); });
+        all('.hb-cell-label').forEach(function (cell) { cell.replaceWith(cell.title); });
+      }
+      uiLive.hidden = !uiCompact || !uiActiveTask;
+      uiMeasureBar();
+      if (!uiInitialDetails) uiRemember();
+    }
+    // Initial route is derived from the real CGI destination, including no-JS
+    // file/restore links and a resumed active task.
+    var hash = root.location.hash.slice(1), savedUI = root.history.state && root.history.state.hostbackupUI;
+    if (uiCompact && savedUI && Array.isArray(savedUI.details)) {
+      uiInitialDetails = new Map(savedUI.details);
+      uiInitialRowScroll = savedUI.rowScroll || 0;
+      uiRowDepth = Number.isInteger(savedUI.rowDepth) ? Math.max(0, savedUI.rowDepth) : 0;
+      uiStep = savedUI.step || '';
+    }
+    uiSection = uiSectionOf(byId(hash)) || (byId('restore-panel') || byId('backup-browser') ? 'backups' : currentTask ? 'task-monitor' : 'operational-overview');
+    layout();
+    if (uiInitialDetails) all('details').forEach(function (details) { var key = uiDetailsKey(details); if (uiInitialDetails.has(key) && !details.hidden) details.open = uiInitialDetails.get(key); });
+    uiSwitch.addEventListener('click', function () {
+      if (uiDialog.open) uiHideResult();
+      uiCompact = !uiCompact; try { root.sessionStorage.setItem('hostbackup-layout', uiCompact ? 'compact' : 'classic'); } catch (ignore) {}
+      layout();
+    });
+    root.addEventListener('popstate', uiRestore);
+    document.addEventListener('click', function (event) {
+      if (!uiCompact || event.defaultPrevented || !app.contains(event.target)) return;
+      var summary = event.target.closest('summary');
+      if (!summary || event.target.closest('button,a,input,select,textarea,label') || summary.parentElement.hidden || !uiDetailsKey(summary.parentElement)) return;
+      var details = summary.parentElement, key = uiDetailsKey(details), previous = uiSnapshot();
+      event.preventDefault();
+      if (details.open && uiBackIf(key)) return;
+      details.open = !details.open;
+      if (details.matches('.hb-backup-details')) { uiRowDepth = 0; uiSyncRows(); }
+      uiDisclosureStep(previous, details, details.open ? key : '');
+      if (details.open && !details.closest('dialog')) summary.scrollIntoView({ block: 'nearest' });
+    });
+  }
   function viewToggle(id) {
     return byId(id + '-toggle') || app.querySelector('[data-show-view="' + id + '"]');
   }
   function focusView(node, intent) {
-    if (!node || !node.getClientRects().length || !mayReveal(intent)) return;
+    if (!node || !mayReveal(intent)) return;
+    if (uiCompact) {
+      var group = node.closest('.hb-settings-group');
+      if (group) group.open = true;
+      if (node.id === 'operation-result') uiShowResult(); else uiNavigate(uiSectionOf(node));
+      uiMeasureBar();
+    }
+    if (!node.getClientRects().length) return;
     if (!node.hasAttribute('tabindex') && !node.matches('button,input,select,textarea,summary,a[href]')) node.tabIndex = -1;
-    node.focus({ preventScroll: true }); node.scrollIntoView({ block: 'start' });
+    node.focus({ preventScroll: true });
+    if (uiCompact && uiSections.includes(node.id)) root.scrollTo(0, 0);
+    else node.scrollIntoView({ block: 'start' });
   }
   function backupOpener(id, backupId) {
     if (!backupId) return null;
@@ -450,11 +1146,12 @@
     if (!content) return;
     var hadFocus = content.contains(document.activeElement), toggle = viewToggle(id);
     content.hidden = !visible;
+    if (id === 'operation-result' && !visible) uiHideResult();
     if (id === 'task-monitor' && !visible) { clearBackupProgress(); stopIntegrityPulse(); cancelLiveReportRequest(); }
     if (toggle) {
       toggle.setAttribute('aria-expanded', visible ? 'true' : 'false');
       if (id === 'task-monitor') toggle.textContent = visible ? 'Live-Status ausblenden' : 'Live-Status anzeigen';
-      else toggle.hidden = visible || emptyResult;
+      else toggle.hidden = visible || emptyResult || (uiCompact && id === 'action-feedback' && node.dataset.reportSequence !== undefined);
     }
     if (visible && focus) focusView(node);
     else if (!visible && (hadFocus || focus === true) && focus !== false) {
@@ -479,6 +1176,7 @@
       toggle = el('button', 'Letzte Meldung anzeigen', 'view-reopen'); toggle.type = 'button'; toggle.dataset.role = 'none';
       toggle.id = 'action-feedback-toggle'; toggle.dataset.showView = 'action-feedback'; toggle.setAttribute('aria-controls', 'action-feedback'); node.before(toggle);
     }
+    if (uiCompact) uiFeedbackDestination(uiDialog.open ? uiDialog : uiCurrentRow());
     node.replaceChildren(el('span', text), closeViewButton('action-feedback', 'Meldung schliessen'));
     if (sequence !== undefined) node.dataset.reportSequence = String(sequence); else delete node.dataset.reportSequence;
     node.className = 'notice dismissible-notice ' + (kind || ''); setView('action-feedback', true, false);
@@ -499,7 +1197,7 @@
   function requireSaved(intent) {
     if (!dirty()) return true;
     feedback('Zuerst Änderungen speichern: Backup, Vorschau und Wartung verwenden ausschliesslich den gespeicherten Stand. Deine Eingaben bleiben erhalten.', 'warning');
-    if (mayReveal(intent)) byId('settings-change-popup').querySelector('button[type="submit"]').focus(); return false;
+    if (mayReveal(intent)) { if (uiCompact) uiNavigate('backup-settings'); byId('settings-change-popup').querySelector('button[type="submit"]').focus(); } return false;
   }
   function url(action, params) { var value = new URL(root.location.pathname, root.location.href); value.searchParams.set('action', action); Object.keys(params || {}).forEach(function (key) { value.searchParams.set(key, params[key]); }); value.searchParams.set('_', Date.now()); return value.href; }
   async function request(action, params, options) {
@@ -648,8 +1346,11 @@
   var backupTaskStates = null, backupListReadAt = null, backupListTargetWrites = 0, backupListTargetEpoch = 0;
   function invalidateBackupListTarget() {
     ++backupListTargetWrites; ++backupListTargetEpoch; ++backupListSequence;
+    ++overviewEpoch; uiLastOverview = null; uiOverviewLost = false;
+    uiRenderOverviewValues(); uiRenderDashboard();
     if (displayedVerification) { discardReportContent(); setView('operation-result', false, false); }
     var restoreForm = app.querySelector('.restore-start-form'); if (restoreForm) resetRestorePreview(restoreForm);
+    if (uiCompact) uiFeedbackDestination(null);
     backupListReadAt = null; byId('backup-list-body').replaceChildren();
     byId('backup-list-message').textContent = 'Die Einstellungen werden gespeichert. Die Liste wird anschliessend vom gespeicherten Ziel geladen.';
     byId('backup-list-retry').setAttribute('aria-busy', 'true');
@@ -695,6 +1396,10 @@
         rowStates[key] = { details: detailsState, focus: focusKey,
           draft: all('.restore-test-form [name]', row).filter(function (input) { return !/^(hidden|submit)$/.test(input.type); }).map(function (input) { return [input.name, input.value]; }) };
       });
+      var oldDialog = listSequence && uiCurrentRow();
+      var hadNotice = oldDialog && oldDialog.contains(byId('action-feedback'));
+      var rowScroll = oldDialog && oldDialog.scrollTop;
+      if (hadNotice) uiFeedbackDestination(null);
       target.innerHTML = markup; enhanceTables(target); syncActiveTaskLinks(target);
       if (listSequence) {
         backupListReadAt = new Date(); byId('backup-list-message').textContent = ''; byId('backup-list-retry').textContent = 'Liste aktualisieren';
@@ -705,6 +1410,12 @@
         var state = identity && rowStates[identity.value || identity.dataset.backupId]; if (!state) return;
         var counts = Object.create(null);
         all('details', row).forEach(function (details) { var type = details.className || 'details'; counts[type] = (counts[type] || 0) + 1; var key = type + ':' + counts[type]; if (Object.prototype.hasOwnProperty.call(state.details, key)) details.open = state.details[key]; });
+        if (uiCompact && row.querySelector('.hb-backup-details[open]')) {
+          uiSyncRows();
+          var newDialog = uiCurrentRow();
+          if (newDialog && hadNotice) uiFeedbackDestination(newDialog);
+          if (newDialog && rowScroll) newDialog.scrollTop = rowScroll;
+        }
         state.draft.forEach(function (entry) { var input = all('.restore-test-form [name]', row).find(function (item) { return item.name === entry[0]; }); if (input) input.value = entry[1]; });
         if (state.focus) {
           var saved = state.focus, replacement = all('summary,button,a,input,select,textarea', row).find(function (item) {
@@ -713,6 +1424,7 @@
           if (replacement && replacement.getClientRects().length) { replacement.focus({ preventScroll: true }); if (typeof saved.start === 'number' && replacement.setSelectionRange) { try { replacement.setSelectionRange(saved.start, saved.end); } catch (ignore) {} } }
         }
       });
+      return true;
     } catch (error) {
       // Never replace existing settings or a usable old fragment after a refresh error.
       if (action === 'backup-list' && listSequence === backupListSequence) {
@@ -830,6 +1542,7 @@
     all('[name="schedule_months"]:not([value="*"])').forEach(function (input) { input.disabled = !!(allMonths && allMonths.checked); });
   }
   function enhanceTables(target) {
+    uiEnhanceRows(target);
     all('table', target).forEach(function (table) {
       var headings = all('thead th', table).map(function (th) { return th.textContent.trim(); });
       all('tbody tr', table).forEach(function (row) { Array.from(row.children).forEach(function (cell, index) { if (!cell.dataset.label && headings[index] && !cell.hasAttribute('colspan')) cell.dataset.label = headings[index]; }); });
@@ -839,19 +1552,31 @@
     var bubble = help.querySelector('.info-bubble'); if (!bubble) return;
     bubble.style.marginLeft = '0px'; bubble.style.maxHeight = ''; bubble.classList.remove('info-bubble-above');
     var anchor = help.getBoundingClientRect(), rect = bubble.getBoundingClientRect();
-    var below = Math.max(0, root.innerHeight - anchor.bottom - 20), above = Math.max(0, anchor.top - 20);
+    var dialog = help.closest('dialog[open]'), bounds = dialog && dialog.getBoundingClientRect();
+    var left = bounds ? bounds.left : 0, right = bounds ? bounds.right : root.innerWidth;
+    var below = Math.max(0, (bounds ? bounds.bottom : root.innerHeight) - anchor.bottom - 20);
+    var above = Math.max(0, anchor.top - (bounds ? bounds.top : 0) - 20);
     var useAbove = rect.height > below && above > below;
     if (useAbove) bubble.classList.add('info-bubble-above');
     bubble.style.maxHeight = Math.floor(useAbove ? above : below) + 'px'; bubble.style.overflowY = 'auto';
     rect = bubble.getBoundingClientRect();
-    var shift = Math.min(0, root.innerWidth - 12 - rect.right);
-    if (rect.left + shift < 12) shift += 12 - rect.left - shift;
+    var shift = Math.min(0, right - 12 - rect.right);
+    if (rect.left + shift < left + 12) shift += left + 12 - rect.left - shift;
     bubble.style.marginLeft = shift + 'px';
   }
   function infoEvent(event) { var help = event.target.closest('.info-help'); if (help) positionInfoBubble(help); }
   document.addEventListener('pointerover', infoEvent);
   document.addEventListener('focusin', infoEvent);
-  document.addEventListener('keydown', function (event) { if (event.key === 'Escape') { all('.info-help.is-open').forEach(function (help) { help.classList.remove('is-open'); help.querySelector('.info-button').setAttribute('aria-expanded', 'false'); }); if (document.activeElement && document.activeElement.closest('.info-help')) document.activeElement.blur(); } });
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== 'Escape') return;
+    if (uiCompact && uiStep.startsWith('help:') && uiBackIf(uiStep)) {
+      event.preventDefault();
+      if (document.activeElement && document.activeElement.closest('.info-help')) document.activeElement.blur();
+      return;
+    }
+    all('.info-help.is-open').forEach(function (help) { help.classList.remove('is-open'); help.querySelector('.info-button').setAttribute('aria-expanded', 'false'); });
+    if (document.activeElement && document.activeElement.closest('.info-help')) document.activeElement.blur();
+  });
   root.addEventListener('resize', function () { all('.info-help').filter(function (help) { return help.matches(':hover') || help.contains(document.activeElement); }).forEach(positionInfoBubble); });
   function byteLabel(bytes) { if (bytes === null || bytes === undefined) return 'unbekannt'; var value = Number(bytes), unit = 0, units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']; while (value >= 1024 && unit < 4) { value /= 1024; unit += 1; } return value.toLocaleString('de-CH', { maximumFractionDigits: 2 }) + ' ' + units[unit]; }
   function reportRows(target, headers, rows) {
@@ -936,12 +1661,12 @@
       if (data.message) target.append(el('p', String(data.message), data.status === 'error' ? 'notice error' : 'muted'));
       if (data.restore_test) {
         var manual = data.restore_test;
-        target.append(el('p', 'Persönlich dokumentierter Restore-Test: ' + (manual.result === 'passed' ? 'Erfolgreich' : 'Fehlgeschlagen') + ' am ' + manual.tested_at + '. Vom Plugin nicht überprüft.'));
+        target.append(el('p', 'Persönlich dokumentierter Restore-Test: ' + (manual.result === 'passed' ? 'Erfolgreich' : 'Fehlgeschlagen') + ' am ' + uiDisplayDate(manual.tested_at) + '. Vom Plugin nicht überprüft.'));
         if (!manual.applies_to_current_manifest) target.append(el('p', 'Dieser Eintrag bezieht sich auf einen früheren Manifeststand, nicht auf den aktuellen Backup-Stand.'));
       } else target.append(el('p', 'Restore-Test: nicht nachgewiesen. Noch kein persönlicher Testeintrag vorhanden.'));
       target.append(el('p', 'Eine Struktur- oder Prüfsummenprüfung ersetzt keinen erfolgreichen Restore-Test. Persönliche Testeinträge ändern keine Restore-Freigaben.'));
-      if (data.restore_test_history && data.restore_test_history.length) reportRows(target, ['Testzeitpunkt (UTC)', 'Persönliches Ergebnis', 'Notiz', 'Aktueller Backup-Stand'], data.restore_test_history.map(function (entry) { return [entry.tested_at, entry.result === 'passed' ? 'Erfolgreich' : 'Fehlgeschlagen', entry.note || '', entry.applies_to_current_manifest ? 'Ja' : 'Nein']; }));
-      if (action === 'verification-report' && data.report_available !== false && data.status !== 'not_checked') target.append(el('p', 'Geprüft am: ' + (data.checked_at || 'unbekannt') + ' · Vergleichsbasis vom: ' + (data.baseline_at || 'unbekannt')));
+      if (data.restore_test_history && data.restore_test_history.length) reportRows(target, ['Testzeitpunkt (UTC)', 'Persönliches Ergebnis', 'Notiz', 'Aktueller Backup-Stand'], data.restore_test_history.map(function (entry) { return [uiDisplayDate(entry.tested_at), entry.result === 'passed' ? 'Erfolgreich' : 'Fehlgeschlagen', entry.note || '', entry.applies_to_current_manifest ? 'Ja' : 'Nein']; }));
+      if (action === 'verification-report' && data.report_available !== false && data.status !== 'not_checked') target.append(el('p', 'Geprüft am: ' + (uiDisplayDate(data.checked_at) || 'unbekannt') + ' · Vergleichsbasis vom: ' + (uiDisplayDate(data.baseline_at) || 'unbekannt')));
       if (data.changes) reportRows(target, ['Datei', 'Änderung'], data.changes.map(function (item) { return [item.path, item.change]; }));
       if (action === 'verification-report' && data.report_available !== false && data.status !== 'not_checked') {
         var actions = el('div', undefined, 'actions');
@@ -976,6 +1701,7 @@
     panel.open = true;
   }
   function selectTask(task, explicit) {
+    if (uiLiveBar && task !== uiActiveTask) uiLiveBar.hidden = true;
     if (!task) return;
     if (explicit) { userSelectedTask = true; setView('task-monitor', true, true); }
     if (task === currentTask) return;
@@ -994,9 +1720,21 @@
     if (overviewInFlight) { overviewRefreshPending = true; return; } overviewInFlight = true;
     var epoch = overviewEpoch;
     try {
-      var data = await request('task-overview'), target = byId('overview-values'), details = byId('overview-detail-values');
+      var data = await request('task-overview'), details = byId('overview-detail-values');
       if (epoch !== overviewEpoch) return; // An acknowledgement supersedes older in-flight polls.
       var active = data.active_task && typeof data.active_task === 'object' ? data.active_task.task : data.active_task;
+      // Continue live task tracking during target changes, but don't present
+      // backup IDs or capacity from the old target as belonging to the new one.
+      uiLastOverview = backupListTargetWrites ? null : data; uiOverviewLost = false;
+      // An inactive overview is authoritative even when the old log has been pruned.
+      // Preserve phase and availability from task-status while the same task is selected.
+      if (active) {
+        var entry = (data.tasks || []).find(function (item) { return item && item.task === active; });
+        if (active !== uiActiveTask || currentTask !== active || (entry && entry.state === 'stale')) {
+          uiUpdateLive(active, entry && entry.state);
+        }
+      } else if (uiActiveTask) uiUpdateLive('');
+      uiRenderDashboard();
       backupTaskStates = Array.isArray(data.tasks) ? new Map(data.tasks.filter(function (item) { return item && typeof item.task === 'string'; }).map(function (item) { return [item.task, item.state]; })) : null;
       refreshRunningRows();
       var failure = data.last_failure ? data.last_failure.task + ' · ' + taskStateLabel(data.last_failure.state) : '';
@@ -1005,7 +1743,7 @@
       if (data.last_failure && data.last_failure.phase === 'recovery_missing_containers') {
         failure += ' · Frühere Docker-Container sind nicht mehr vorhanden. Nicht wieder gestartet; im Log dokumentiert. Diese veralteten Einträge blockieren keine weiteren Vorgänge.';
       }
-      target.replaceChildren(); details.replaceChildren();
+      uiRenderOverviewValues(); details.replaceChildren();
       byId('recover-services-form').hidden = !data.pending_service_recovery;
       var failureNotice = byId('overview-last-failure'), failureForm = byId('acknowledge-failure-form');
       var showFailure = !!failure && data.last_failure_acknowledged !== true;
@@ -1013,18 +1751,7 @@
       failureForm.elements.failure_token.value = data.last_failure_token || '';
       failureForm.querySelector('button[type="submit"]').disabled = !/^[a-f0-9]{64}$/.test(data.last_failure_token || '');
       failureNotice.replaceChildren(el('strong', 'Letzter protokollierter Fehler: '), document.createTextNode(failure));
-      function appendValues(container, items) {
-        items.forEach(function (item) {
-          var card = el('div'), label = el('strong', item[0] + ': '), value = el('span', String(item[1]));
-          card.className = 'overview-item'; label.className = 'overview-label'; value.className = 'overview-value';
-          card.append(label, value); container.append(card);
-        });
-      }
-      appendValues(target, [['Letztes erfolgreiches Backup', data.last_success ? data.last_success.finished_at || data.last_success.backup_id : 'Noch keines bekannt'],
-        ['Nächster Termin', data.next_run ? data.next_run.local || data.next_run.note || 'Zeitplan deaktiviert' : 'Zeitplan deaktiviert'],
-        ['Aktueller Vorgang', active ? taskName(active) : 'Keiner'],
-        ['Freier Speicher am Ziel', data.target && data.target.readable ? byteLabel(data.target.available_mb * 1048576) : 'Momentan nicht ermittelbar']]);
-      appendValues(details, [['Backup-ID des letzten Erfolgs', data.last_success ? data.last_success.backup_id : 'Noch keines bekannt'],
+      if (!backupListTargetWrites) appendOverviewValues(details, [['Backup-ID des letzten Erfolgs', data.last_success ? data.last_success.backup_id : 'Noch keines bekannt'],
         ['Backup-Ziel', data.target && data.target.configured ? data.target.path : 'Noch nicht konfiguriert'],
         ['Vorgangsdatei', active || 'Keiner'], ['Letzter Fehler', failure || 'Keiner bekannt']]);
       var select = byId('task-history'), tasks = data.tasks || []; select.replaceChildren(el('option', 'Vorgang auswählen'));
@@ -1032,7 +1759,13 @@
       if (active && !userSelectedTask && (!currentTask || currentTask === finalTask)) selectTask(active, false);
       if (currentTask && !tasks.some(function (item) { return item.task === currentTask; })) { var extra = el('option', currentTask); extra.value = currentTask; select.append(extra); }
       select.value = currentTask;
-    } catch (error) { backupTaskStates = null; refreshRunningRows(); if (!byId('overview-values').querySelector('strong')) byId('overview-values').textContent = 'Übersicht momentan nicht erreichbar. Sie wird erneut geladen.'; }
+    } catch (error) {
+      if (epoch !== overviewEpoch) return;
+      uiOverviewLost = true;
+      if (uiActiveTask && uiActiveTask !== currentTask) uiUpdateLive(uiActiveTask, 'unavailable');
+      uiRenderDashboard(); uiRenderOverviewValues();
+      backupTaskStates = null; refreshRunningRows();
+    }
     finally { overviewInFlight = false; if (overviewRefreshPending) { overviewRefreshPending = false; overview(); } }
   }
   function stopIntegrityPulse() {
@@ -1162,6 +1895,7 @@
       var state = data.state || 'running', terminal = /^(finished|failed|cleanup_failed|stopped|interrupted|error)$/.test(state);
       byId('task-state').className = 'task-state state-' + state;
       byId('task-state').textContent = taskName(task) + ' ' + taskStateLabel(state);
+      if (task === uiActiveTask) uiUpdateLive(task, state, data.phase);
       byId('task-heartbeat').textContent = (data.phase ? 'Phase: ' + phaseLabel(data.phase) + '. ' : '') + (terminal ? 'Die Eingaben auf dieser Seite bleiben erhalten.' : 'Letzte Log-Aktualisierung vor ' + Math.max(0, Number(data.now || 0) - Number(data.mtime || 0)) + ' Sekunden.');
       renderContainerIssues(data.container_issues);
       var content = ''; try { content = new TextDecoder().decode(Uint8Array.from(root.atob(data.content_b64 || ''), function (char) { return char.charCodeAt(0); })); } catch (ignore) { content = data.content || ''; }
@@ -1175,13 +1909,16 @@
       if (downloadLog.hidden) downloadLog.removeAttribute('href'); else downloadLog.href = url('download-log', { task: task });
       byId('stop-task-form').hidden = terminal || task.indexOf('backup-') !== 0;
       byId('stop-task-form').querySelector('[name="task"]').value = task;
-      if (terminal && finalTask !== task) { finalTask = task; fragment('backup-list', byId('backup-list-body')); overview(); }
-    } catch (error) { if (epoch !== taskSelectionEpoch) return; clearBackupProgress(); stopIntegrityPulse(); byId('task-heartbeat').textContent = 'Status momentan nicht erreichbar; der Vorgang kann weiterlaufen. Automatischer neuer Versuch folgt.'; byId('integrity-progress').hidden = true; }
+      if (terminal && finalTask !== task) { finalTask = task; overviewEpoch += 1; fragment('backup-list', byId('backup-list-body')); overview(); }
+    } catch (error) { if (epoch !== taskSelectionEpoch) return;
+      if (task === uiActiveTask) uiUpdateLive(task, 'unavailable');
+      clearBackupProgress(); stopIntegrityPulse(); byId('task-heartbeat').textContent = 'Status momentan nicht erreichbar; der Vorgang kann weiterlaufen. Automatischer neuer Versuch folgt.'; byId('integrity-progress').hidden = true; }
     finally { taskInFlight = false; if (epoch !== taskSelectionEpoch) pollTask(); }
   }
   function setBusy(form, busy) {
     if (busy) { busyForms.add(form); busyCount += 1; } else { busyForms.delete(form); busyCount = Math.max(0, busyCount - 1); }
     form.setAttribute('aria-busy', busy ? 'true' : 'false');
+    if (uiDashboard && form === uiDashboard.start.form) uiRenderDashboard();
     // Keep controls editable: a failed request must not discard a user's newer draft.
   }
   var restorePreviewSequence = 0;
@@ -1193,7 +1930,7 @@
     form.elements.confirm_restore.checked = false;
     if (form.elements.confirm_degraded) form.elements.confirm_degraded.checked = false;
     form.querySelector('[data-restore-preview]').disabled = false;
-    byId('restore-plan-details').hidden = true; byId('restore-plan-output').textContent = '';
+    byId('restore-plan-details').open = false; byId('restore-plan-details').hidden = true; byId('restore-plan-output').textContent = '';
     byId('restore-plan-notice').textContent = 'Ziel oder Volume-Zuordnung geändert. Bitte die Vorschau erneut erstellen.';
   }
   async function submitForm(form, intent) {
@@ -1210,9 +1947,10 @@
       }
       restoreConfirmation = restoreChoices(form);
     }
+    if (action === 'backup' && uiCompact && uiActiveTask) { selectTask(uiActiveTask, true); return false; }
     if (action === 'backup' && !requireSaved()) return false;
     if (action === 'maintenance-preview' && !requireSaved()) return false;
-    if (action === 'save-config') { var error = validateSettings(states(), repositoryForSettings()); if (error) { feedback(error, 'warning', undefined, intent); return false; } }
+    if (action === 'save-config') { var error = validateSettings(states(), repositoryForSettings()); if (error) { uiSettingsError(error, intent); return false; } }
     if (action === 'import-config' && dirty() && !root.confirm('Die importierten Einstellungen ersetzen den gespeicherten Stand und deine ungespeicherten Eingaben. Trotzdem importieren?')) return false;
     var confirmations = { 'delete-backup': 'Dieses Backup dauerhaft löschen? Geschützte Backups und die letzte geeignete Sicherung können nicht gelöscht werden.', 'delete-export': 'Nur dieses Exportarchiv löschen? Das eigentliche Backup bleibt erhalten.', 'restore-backup': 'Restore wirklich starten? Die Systemdateien am Ziel werden überschrieben. Ausschlüsse und Volume-Zuordnung vorher in der Vorschau prüfen.', 'stop-backup': 'Backup stoppen? HostBackup versucht anschliessend, die für dieses Backup gestoppten Dienste und Container anhand des Wiederanlauf-Journals wieder zu starten.', 'maintenance-run': 'Genau die angezeigte Löschvorschau ausführen? Diese Dateien werden dauerhaft entfernt.' };
     if (action === 'runtime-cleanup-run') confirmations[action] = 'Die angezeigten alten Log- und Quarantänedateien endgültig löschen? Offene Wiederanlauf-Journale bleiben erhalten.';
@@ -1229,8 +1967,9 @@
       if (action === 'restore-backup' && (restoreConfirmation !== restoreChoices(form) || !form.elements.preview_binding.value || !form.elements.confirm_restore.checked)) {
         feedback('Restore nicht gestartet. Bitte Ziel, Vorschau und Bestätigung erneut prüfen.', 'warning', undefined, intent); return false;
       }
+      if (action === 'backup' && uiCompact && uiActiveTask) return false;
       if ((action === 'backup' || action === 'maintenance-preview') && !requireSaved(intent)) return false;
-      if (action === 'save-config') { var validationError = validateSettings(states(), repositoryForSettings()); if (validationError) { feedback(validationError, 'warning', undefined, intent); return false; } }
+      if (action === 'save-config') { var validationError = validateSettings(states(), repositoryForSettings()); if (validationError) { uiSettingsError(validationError, intent); return false; } }
       // One synchronous snapshot: inputs may change while the token request is in flight.
       submitted = states();
       var body = new FormData(form); body.set('csrf_token', token);
@@ -1258,7 +1997,8 @@
       } else if (action === 'save-config' || action === 'maintenance-config') {
         Object.keys(submitted).forEach(function (name) { if (controls(name).some(function (item) { return item.form === form; })) { initial[name] = submitted[name]; updateDirty(initial, changed, name, controlState(controls(name)), new Date()); } });
         if (action === 'save-config') { pendingDraft = false; pendingImport = false; }
-        renderDirty(); clearPreflight(); fragment('target-notice', byId('target-notice')); overview();
+        renderDirty(); clearPreflight(); fragment('target-notice', byId('target-notice'));
+        ++overviewEpoch; overview();
         if (action === 'save-config' && byId('portable-repository-panel')) { repositoryState = null; repositoryStatusTarget = null; renderRepositoryStatus(); if (!byId('portable-repository-panel').hidden) loadRepositoryStatus(); }
         feedback(dirty() ? 'Gespeichert. Währenddessen geänderte Eingaben sind noch ungespeichert.' : 'Einstellungen gespeichert. Backups verwenden jetzt diesen Stand.', 'ok', undefined, intent);
       } else if (action === 'import-config') {
@@ -1266,7 +2006,13 @@
         if (JSON.stringify(importDraft) !== JSON.stringify(states())) { pendingImport = true; feedback('Import gespeichert. Inzwischen wurden weitere Eingaben geändert; diese bleiben hier erhalten. Zum Anzeigen des importierten Stands die Seite nach dem Sichern deiner Eingaben neu laden.', 'warning'); }
         else { changed = {}; pendingDraft = false; intentionalNavigation = true; root.location.assign(root.location.pathname + '#backup-settings'); }
       } else {
-        if (data.redirect) { var redirect = new URL(data.redirect, root.location.href), task = redirect.searchParams.get('active_task'); if (task && outputSequence === reportSequence && mayReveal(intent)) {
+        if (data.redirect) { var redirect = new URL(data.redirect, root.location.href), task = redirect.searchParams.get('active_task');
+          // Show a confirmed start immediately, even after navigation. Invalidate
+          // any outstanding pre-start overview without moving the user's focus.
+          if (task && /^(backup|restore-backup|restore-files|start-export|import|verify-backup)$/.test(action)) {
+            overviewEpoch += 1; uiUpdateLive(task, 'starting');
+          }
+          if (task && outputSequence === reportSequence && mayReveal(intent)) {
           selectTask(task, false); userSelectedTask = false;
           // Only a successful explicit start changes the view. Polling never
           // opens closed panels or repeatedly steals the user's scroll position.
@@ -1292,14 +2038,16 @@
     }
     finally {
       setBusy(form, false);
-      if (changeListTarget && --backupListTargetWrites === 0 && !intentionalNavigation) fragment('backup-list', byId('backup-list-body'));
+      if (changeListTarget && --backupListTargetWrites === 0 && !intentionalNavigation) {
+        ++overviewEpoch; fragment('backup-list', byId('backup-list-body')); overview();
+      }
     }
   }
   document.addEventListener('submit', async function (event) {
     var form = event.target; if (!app.contains(form)) return;
     var intent = navigation(event.submitter);
     if ((form.method || 'get').toLowerCase() !== 'post') {
-      if (!form.classList.contains('operation-form')) return;
+      if (!form.classList.contains('operation-form')) { uiRememberChild(form); return; }
       event.preventDefault(); var params = Object.fromEntries(new FormData(form)), sequence = ++reportSequence, opener = intent.opener;
       var reportTask = form.id === 'integrity-report-form' ? form.dataset.reportTask : '', readEpoch = backupListTargetEpoch;
       if (params.action === 'verification-report' && (backupListTargetWrites || !validReportBackupId(params.backup_id))) return;
@@ -1322,6 +2070,8 @@
     event.preventDefault();
     if (/^repository-(?:init|key-export|confirm-key)$/.test(actionOf(form))) { await submitRepositoryForm(form, intent); return; }
     if (form.id === 'settings-save-form' && byId('maintenance-settings-form')) {
+      var maintenance = byId('maintenance-settings-form');
+      if (uiCompact && Object.keys(changed).some(function (name) { return controls(name).some(function (control) { return control.form === maintenance; }); }) && !maintenance.reportValidity()) return;
       if (await submitForm(form, intent)) { var advanced = byId('maintenance-settings-form'); if (Object.keys(changed).some(function (name) { return controls(name).some(function (control) { return control.form === advanced; }); })) await submitForm(advanced, intent); }
     } else await submitForm(form, intent);
   });
@@ -1330,6 +2080,13 @@
   document.addEventListener('click', async function (event) {
     if (!app.contains(event.target)) return;
     var intent = navigation(event.target.closest('button,a'));
+    var folder = event.target.closest('#backup-browser a[href$="#backup-browser"]');
+    if (uiCompact && folder && event.button === 0 && !event.defaultPrevented && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) {
+      var next = new URL(folder.href, root.location.href);
+      if (next.origin === root.location.origin && next.pathname === root.location.pathname && next.searchParams.has('browse_id')) {
+        uiChildLink('backup-browser', next.searchParams.get('browse_id'));
+      }
+    }
     var progressButton = event.target.closest('[data-show-backup-progress]');
     if (progressButton && !progressButton.hidden) {
       var runningId = progressButton.closest('tr[data-live-backup]').dataset.liveBackup;
@@ -1347,6 +2104,10 @@
     var close = event.target.closest('[data-close-view]');
     if (close && app.contains(close)) {
       event.preventDefault();
+      if (uiCompact && uiChild && close.dataset.closeView === uiChild && !uiStep && root.location.hash === '#' + uiChild) {
+        root.history.back(); return;
+      }
+      if (close.dataset.closeView === 'operation-result' && uiCloseResultStep()) return;
       if (close.dataset.closeView === 'operation-result') reportSequence += 1;
       if (close.dataset.closeView === 'action-feedback' && byId('action-feedback').dataset.reportSequence === String(reportSequence)) reportSequence += 1;
       setView(close.dataset.closeView, false, true); return;
@@ -1368,7 +2129,17 @@
     var retryTargetNotice = event.target.closest('[data-target-notice-retry]');
     if (retryTargetNotice) { event.preventDefault(); var targetNotice = byId('target-notice'); if (targetNotice.getAttribute('aria-busy') === 'true') return; retryTargetNotice.disabled = true; await fragment('target-notice', targetNotice); focusView(targetNotice, intent); return; }
     var info = event.target.closest('.info-button');
-    if (info) { event.preventDefault(); var help = info.closest('.info-help'); help.classList.toggle('is-open'); info.setAttribute('aria-expanded', help.classList.contains('is-open') ? 'true' : 'false'); positionInfoBubble(help); return; }
+    if (info) {
+      event.preventDefault();
+      var help = info.closest('.info-help'), previousUI = uiCompact ? uiSnapshot() : null;
+      var key = 'help:' + info.getAttribute('aria-describedby');
+      if (help.classList.contains('is-open') && uiBackIf(key)) { info.blur(); return; }
+      var shown = help.classList.toggle('is-open');
+      info.setAttribute('aria-expanded', shown ? 'true' : 'false');
+      if (shown) positionInfoBubble(help); else info.blur();
+      if (previousUI) uiDisclosureStep(previousUI, help, shown ? key : '');
+      return;
+    }
     var picker = event.target.closest('[data-backup-root]');
     if (picker) { event.preventDefault(); setBackupRoot(picker.dataset.backupRoot); return; }
     var preset = event.target.closest('[data-stop-target-preset]');
@@ -1378,12 +2149,12 @@
     var load = event.target.closest('[data-load-action]');
     if (load) {
       event.preventDefault(); if (load.dataset.loadAction === 'backup-preview' && !requireSaved()) return;
-      var sequence = ++reportSequence; load.disabled = true; feedback('Ergebnis wird berechnet...', undefined, sequence);
+      var sequence = ++reportSequence; load.dataset.pending = '1'; load.disabled = true; feedback('Ergebnis wird berechnet...', undefined, sequence);
       try {
         var report = await request(load.dataset.loadAction, {}, { timeout: 3600000 });
         if (sequence === reportSequence) { setView('action-feedback', false, false); renderReport(load.dataset.loadAction, report, load, intent); }
       } catch (error) { if (sequence === reportSequence) { feedback(error.message, 'error', undefined, detailedError(error) ? null : intent); renderRequestError(error, load, intent); } }
-      finally { load.disabled = false; } return;
+      finally { delete load.dataset.pending; load.disabled = false; if (uiDashboard && load === uiDashboard.preview) uiRenderDashboard(); } return;
     }
     var preview = event.target.closest('[data-restore-preview]');
     if (preview) {
@@ -1391,7 +2162,9 @@
       var generation = ++restorePreviewSequence, choices = restoreChoices(form);
       form.elements.preview_binding.value = '';
       byId('restore-plan-notice').textContent = 'Die Vorschau verändert keine Dateien.';
+      var beforePlan = uiCompact && !plan.open && uiSnapshot();
       plan.hidden = false; plan.open = true; byId('restore-plan-output').hidden = false; byId('restore-plan-output').textContent = 'Restore-Vorschau wird berechnet...';
+      if (beforePlan) uiPush(beforePlan, uiDetailsKey(plan));
       focusView(plan, intent);
       try {
         var data = new FormData(form), result = await request('restore-plan', { backup_id: data.get('backup_id'), destination: data.get('restore_destination'), volume_map: data.get('restore_volume_map') }, { timeout: 3600000 });
@@ -1409,7 +2182,13 @@
   document.addEventListener('dragstart', function (event) { var picker = event.target.closest('[data-backup-root]'); if (picker && event.dataTransfer) event.dataTransfer.setData('text/plain', picker.dataset.backupRoot); });
   byId('backup-root-input').addEventListener('dragover', function (event) { event.preventDefault(); });
   byId('backup-root-input').addEventListener('drop', function (event) { event.preventDefault(); setBackupRoot(event.dataTransfer.getData('text/plain')); });
-  byId('settings-change-toggle').addEventListener('click', function () { var list = byId('settings-change-list'); list.hidden = !list.hidden; this.setAttribute('aria-expanded', list.hidden ? 'false' : 'true'); this.textContent = list.hidden ? 'Details anzeigen' : 'Details ausblenden'; });
+  byId('settings-change-toggle').addEventListener('click', function () {
+    var open = byId('settings-change-list').hidden;
+    if (!open && uiBackIf('changes')) return;
+    var before = uiCompact && uiSnapshot();
+    uiChangeList(open);
+    if (before) uiPush(before, open ? 'changes' : '');
+  });
   byId('task-history').addEventListener('change', function () { selectTask(this.value, true); });
   byId('task-log').addEventListener('scroll', function () { followLog = logViewport(this.scrollTop, this.clientHeight, this.scrollHeight); });
   byId('overview-details').addEventListener('toggle', function () { if (!this.open) { reportSequence += 1; setView('operation-result', false, false); } });
@@ -1437,6 +2216,7 @@
       landingFocused = true;
     });
   }
+  uiInitialize();
   settleLanding();
   capture(); renderDirty(); updateSchedule(); updateMetadataSelection(); enhanceTables(app); byId('stop-task-form').hidden = true;
   var repositoryPanel = byId('portable-repository-panel');
