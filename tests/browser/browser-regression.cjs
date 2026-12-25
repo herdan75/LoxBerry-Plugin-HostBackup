@@ -1833,6 +1833,60 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
   assert.equal(await page.locator('#settings-change-popup').getAttribute('aria-hidden'),dirtyBefore,'Reading help never changes dirty state: '+key);
   assert.deepEqual(await page.evaluate(()=>Array.from(document.querySelectorAll('#settings-save-form [name],#maintenance-settings-form [name]')).map(node=>[node.name,node.value,node.checked||false])),stateBefore,'Info inside labels must not toggle any settings: '+key);
 }
+async function checkCompactNavigation(newPage,base) {
+  for (const width of [350, 430, 1440]) {
+    const page=await newPage({viewport:{width,height:900}});
+    page.on('pageerror',error=>errors.push(error.message));
+    try {
+      await page.goto(base);
+      const app=page.locator('#hostbackup-app'), nav=app.locator('.section-shortcuts');
+      await app.locator('#operational-overview').waitFor({state:'visible'});
+      assert.equal(await app.locator('#backup-settings').isVisible(),false);
+      assert.equal(await app.locator('#backups').isVisible(),false);
+      await app.locator('.hb-live-strip').waitFor({state:'visible'});
+      await nav.getByRole('link',{name:'Einstellungen',exact:true}).click();
+      assert.equal(await app.locator('.hb-live-strip').isVisible(),true,'active task remains visible across tabs');
+      await app.locator('#settings-save-form').waitFor({state:'visible'});
+      const root=app.locator('#backup-root-input'), original=await root.inputValue();
+      await root.fill(original+'/draft');
+      await nav.getByRole('link',{name:'Backups',exact:true}).click();
+      await app.locator('#backup-list-body tr .hb-backup-details').first().waitFor({state:'visible'});
+      await page.goBack();
+      assert.equal(await root.inputValue(),original+'/draft','unsaved draft survives browser back');
+      await root.fill(original);
+      await nav.getByRole('link',{name:'Backups',exact:true}).click();
+      const row=app.locator('#backup-list-body tr').filter({has:page.locator('form input[name="action"][value="verification-report"]')}).first();
+      const details=row.locator('.hb-backup-details');
+      await details.locator(':scope > summary').click();
+      const extra=details.locator('.backup-extra-actions');
+      await extra.locator(':scope > summary').click();
+      assert.equal(await extra.evaluate(e=>e.open),true);
+      await page.goBack();
+      assert.equal(await extra.evaluate(e=>e.open),false);
+      assert.equal(await details.evaluate(e=>e.open),true);
+      await extra.locator(':scope > summary').click();
+      await row.getByRole('button',{name:'Prüfbericht',exact:true}).click();
+      const modal=app.locator('.hb-result-dialog');
+      await modal.waitFor({state:'visible'});
+      assert.equal(await modal.evaluate(e=>e.open),true);
+      await modal.getByRole('button',{name:'Ergebnis schliessen',exact:true}).click();
+      await modal.waitFor({state:'hidden'});
+      assert.equal(await details.evaluate(e=>e.open),true,'closing report retains parent');
+      assert.equal(await extra.evaluate(e=>e.open),true);
+      await nav.getByRole('link',{name:'Protokolle',exact:true}).click();
+      await app.locator('#task-monitor').waitFor({state:'visible'});
+      await page.goBack();
+      await app.locator('#backups').waitFor({state:'visible'});
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'compact page horizontally overflows at '+width);
+      await nav.getByRole('button',{name:'Alle Bereiche anzeigen'}).click();
+      assert.equal(await app.locator('#backup-settings').isVisible(),true);
+      assert.equal(await app.locator('#task-monitor').isVisible(),true);
+      await nav.getByRole('button',{name:'Kompakte Ansicht'}).click();
+      assert.equal(await app.locator('#backup-settings').isVisible(),false);
+      receipts.push('Compact '+width+'px: true CGI controls, unsaved draft, tab Back, nested disclosure Back, report modal close, classic fallback and no horizontal overflow');
+    } finally {await page.close();}
+  }
+}
 (async()=>{
   let browser;
   try{
@@ -1840,6 +1894,13 @@ async function checkActionHelp(page,key,viewportName,expectedTopics=[],saveScree
     const base='http://127.0.0.1:'+server.address().port+'/';
     const launch={headless:true};if(process.env.HOSTBACKUP_BROWSER_EXECUTABLE)launch.executablePath=process.env.HOSTBACKUP_BROWSER_EXECUTABLE;
     browser=await chromium.launch(launch);
+    // Existing regression cases exercise the supported all-sections view.
+    // Compact navigation has its own tests using the same production CGI/backend fixtures.
+    const newPage=browser.newPage.bind(browser);
+    browser.newPage=async function(options){const page=await newPage(options);await page.addInitScript(()=>{try{sessionStorage.setItem('hostbackup-layout','classic');}catch{}});return page;};
+    await checkCompactNavigation(newPage,base);
+    reportRequests=0;verificationGetRequests.length=0;
+    if(process.env.HOSTBACKUP_BROWSER_FOCUS==='compact'){assert.deepEqual(errors,[]);console.log(JSON.stringify({status:'passed',tests:receipts},null,2));return;}
     if(['panels','actions','stops','runtime','container-issues','watchdog','failure-acknowledgement','backup-progress','integrity-progress','integrity-report','report-deletion','list-experience','destinations'].includes(process.env.HOSTBACKUP_BROWSER_FOCUS)) {
       if(process.env.HOSTBACKUP_BROWSER_FOCUS==='actions'){await checkActionWiring(browser,base);const afterImport=await browser.newPage();await afterImport.close();}
       else if(process.env.HOSTBACKUP_BROWSER_FOCUS==='destinations')await checkDestinationNavigation(browser,base);

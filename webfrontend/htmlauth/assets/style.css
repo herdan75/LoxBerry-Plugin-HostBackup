@@ -2204,3 +2204,116 @@ a.button-link:hover {
     padding: 10px 0;
   }
 }
+
+/* Compact navigation keeps the real settings and backup actions in the DOM.
+   The traditional all-sections layout and no-JS forms remain unchanged. */
+#hostbackup-app.hb-compact {
+  --hb-green: #435f35;
+  --hb-pale: #edf4e9;
+  max-width: 1320px;
+  padding-bottom: 36px;
+}
+#hostbackup-app.hb-compact [hidden],
+#hostbackup-app.hb-compact .hb-other-section { display: none !important; }
+#hostbackup-app.hb-compact .topbar {
+  border-radius: 14px;
+  background: #f7faf5;
+  border-color: #dce6d6;
+}
+#hostbackup-app.hb-compact .panel { border-radius: 14px; border-color: #dce6d6; }
+#hostbackup-app.hb-compact .panel > h2 { color: #30472b; }
+#hostbackup-app.hb-compact .section-shortcuts {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  align-items: center;
+  background: #f7faf5;
+  border: 1px solid #dce6d6;
+  border-radius: 12px;
+}
+#hostbackup-app.hb-compact .section-shortcuts a {
+  flex: 1 1 110px;
+  text-align: center;
+  padding: 11px 8px;
+  min-width: 0;
+  color: #435f35;
+  border-radius: 8px;
+  text-decoration: none;
+  white-space: normal;
+}
+#hostbackup-app.hb-compact .section-shortcuts a[aria-current="page"] {
+  background: var(--hb-green);
+  color: #fff;
+}
+#hostbackup-app .hb-layout-switch { font-size: 12px; white-space: normal; }
+#hostbackup-app.hb-compact .hb-live-strip {
+  position: sticky;
+  top: 65px;
+  z-index: 29;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--hb-pale);
+  border: 1px solid #c4d6ba;
+  border-radius: 10px;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  color: #30472b;
+}
+#hostbackup-app .hb-live-strip span { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+#hostbackup-app .hb-live-strip button { flex: 0 0 auto; max-width: 48%; white-space: normal; }
+#hostbackup-app.hb-compact .overview-grid .overview-item { background: #f7faf5; border-color: #dce6d6; border-radius: 12px; }
+#hostbackup-app.hb-compact .hb-backup-details > summary { cursor: pointer; color: var(--hb-green); font-weight: 700; padding: 10px 0; }
+#hostbackup-app.hb-compact .hb-backup-details .row-actions { min-width: 0; max-width: 100%; }
+#hostbackup-app.hb-compact .row-actions button,
+#hostbackup-app.hb-compact .row-actions a.button-link { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+#hostbackup-app .hb-result-dialog {
+  width: min(860px, calc(100% - 24px));
+  max-width: calc(100% - 24px);
+  max-height: min(90dvh, 900px);
+  padding: 16px;
+  border: 1px solid #c4d6ba;
+  border-radius: 14px;
+  background: #fff;
+  color: #1d2733;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#hostbackup-app .hb-result-dialog::backdrop { background: rgba(21, 35, 26, .55); }
+#hostbackup-app .hb-result-dialog #operation-result { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+#hostbackup-app .hb-result-dialog .result-toolbar { position: sticky; top: -16px; padding: 8px; background: #fff; z-index: 2; }
+@media (max-width: 780px) {
+  #hostbackup-app.hb-compact { padding: 10px 10px calc(108px + env(safe-area-inset-bottom)); }
+  #hostbackup-app.hb-compact .section-shortcuts {
+    position: fixed;
+    inset: auto 0 0;
+    border-radius: 12px 12px 0 0;
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    gap: 2px;
+    z-index: 850;
+  }
+  #hostbackup-app.hb-compact .section-shortcuts a {
+    flex: 1 1 0;
+    font-size: 12px;
+    min-height: 44px;
+    padding: 12px 2px;
+  }
+  #hostbackup-app.hb-compact .section-shortcuts .hb-layout-switch {
+    flex: 1 1 100%;
+    min-height: 30px;
+    margin: 0;
+    padding: 4px;
+  }
+  #hostbackup-app.hb-compact .hb-live-strip { top: 0; font-size: 13px; }
+  #hostbackup-app.hb-compact .settings-change-popup { bottom: calc(102px + env(safe-area-inset-bottom)); max-height: 48vh; }
+  #hostbackup-app .hb-result-dialog { width: calc(100% - 16px); max-width: calc(100% - 16px); padding: 12px; max-height: 90dvh; }
+  #hostbackup-app .hb-result-dialog .result-toolbar { top: -12px; }
+}
+#hostbackup-app.hb-compact .hb-live-strip { flex-wrap: wrap; }
+#hostbackup-app.hb-compact .hb-live-strip span { flex: 1 1 150px; }
+#hostbackup-app.hb-compact .hb-live-strip progress { flex: 1 1 100%; width: 100%; height: 9px; accent-color: #435f35; }
+#hostbackup-app.hb-compact .topbar-actions { flex-wrap: wrap; align-items: center; }
