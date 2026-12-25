@@ -1853,6 +1853,12 @@ async function checkCompactNavigation(newPage,base) {
       await app.locator('#backup-list-body tr .hb-backup-details').first().waitFor({state:'visible'});
       await page.goBack();
       assert.equal(await root.inputValue(),original+'/draft','unsaved draft survives browser back');
+      const beforeWrite=postCount;
+      await nav.getByRole('link',{name:'Übersicht',exact:true}).click();
+      await app.locator('.topbar-actions button[type="submit"]').click();
+      await app.locator('#settings-save-form').waitFor({state:'visible'});
+      assert.equal(postCount,beforeWrite,'dirty settings block the real backup endpoint');
+      assert.equal(await root.inputValue(),original+'/draft');
       await root.fill(original);
       await nav.getByRole('link',{name:'Backups',exact:true}).click();
       const row=app.locator('#backup-list-body tr').filter({has:page.locator('form input[name="action"][value="verification-report"]')}).first();

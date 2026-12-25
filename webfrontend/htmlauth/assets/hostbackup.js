@@ -324,6 +324,11 @@
     });
     if (pendingDraft) list.append(el('li', 'Nicht gespeicherte Eingaben aus dem vorherigen Versuch. Bitte prüfen und erneut speichern.'));
     popup.classList.toggle('is-visible', dirty()); popup.setAttribute('aria-hidden', dirty() ? 'false' : 'true');
+    if (uiNav) {
+      var settingsLink = uiNav.querySelector('a[href="#backup-settings"]');
+      settingsLink.classList.toggle('hb-dirty', dirty());
+      settingsLink.setAttribute('aria-label', dirty() && uiCompact ? 'Einstellungen – ungespeicherte Änderungen' : 'Einstellungen');
+    }
     byId('settings-change-title').textContent = 'Ungespeicherte Änderungen' + (Object.keys(changed).length ? ' (' + Object.keys(changed).length + ')' : '');
   }
   function onSettingChange(event) {
@@ -580,6 +585,7 @@
       uiSwitch.textContent = uiCompact ? 'Alle Bereiche anzeigen' : 'Kompakte Ansicht';
       var logLink = uiNav.querySelector('a[href="#task-monitor"]'); logLink.textContent = uiCompact ? 'Protokolle' : 'Live-Status';
       uiApplySection(uiSection);
+      renderDirty();
       if (uiCompact) { uiEnhanceRows(app); app.querySelector('.topbar-actions').prepend(uiPreflight); }
       else { uiPreflightHome.after(uiPreflight); all('.hb-backup-details').forEach(function (d) { d.before(d.querySelector('.row-actions')); d.remove(); }); }
       uiLive.hidden = !uiCompact || !uiActiveTask;
@@ -691,7 +697,7 @@
   function requireSaved(intent) {
     if (!dirty()) return true;
     feedback('Zuerst Änderungen speichern: Backup, Vorschau und Wartung verwenden ausschliesslich den gespeicherten Stand. Deine Eingaben bleiben erhalten.', 'warning');
-    if (mayReveal(intent)) byId('settings-change-popup').querySelector('button[type="submit"]').focus(); return false;
+    if (mayReveal(intent)) { if (uiCompact) uiNavigate('backup-settings'); byId('settings-change-popup').querySelector('button[type="submit"]').focus(); } return false;
   }
   function url(action, params) { var value = new URL(root.location.pathname, root.location.href); value.searchParams.set('action', action); Object.keys(params || {}).forEach(function (key) { value.searchParams.set(key, params[key]); }); value.searchParams.set('_', Date.now()); return value.href; }
   async function request(action, params, options) {
