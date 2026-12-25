@@ -423,6 +423,7 @@
   var uiSections = ['operational-overview', 'backups', 'backup-settings', 'task-monitor'];
   var uiSection = uiSections[0], uiCompact = false, uiRestoring = false, uiHistoryReady = false;
   var uiNav, uiSwitch, uiLive, uiLiveLabel, uiLiveBar, uiActiveTask = '', uiDialog, uiResultHome, uiPreflight, uiPreflightHome;
+  var uiInitialDetails = null;
   var uiHistoryId = 'hostbackup-' + Date.now() + '-' + Math.random().toString(36).slice(2);
   function uiSectionOf(node) {
     if (!node) return null;
@@ -460,7 +461,9 @@
   function uiPush(previous) {
     if (!uiCompact || !uiHistoryReady || uiRestoring) return;
     root.history.replaceState(Object.assign({}, root.history.state, { hostbackupUI: previous }), '', root.location.href);
-    root.history.pushState(Object.assign({}, root.history.state, { hostbackupUI: uiSnapshot() }), '', root.location.href);
+    var destination = new URL(root.location.href);
+    if (previous.section !== uiSection) destination.hash = uiSection;
+    root.history.pushState(Object.assign({}, root.history.state, { hostbackupUI: uiSnapshot() }), '', destination.href);
   }
   function uiApplySection(section) {
     if (uiSections.indexOf(section) === -1) section = uiSections[0];
@@ -499,10 +502,14 @@
   }
   function uiRestore(event) {
     var state = event.state && event.state.hostbackupUI;
-    if (!uiCompact || !state || state.scope !== uiHistoryId) return;
+    if (!uiCompact || !state || uiSections.indexOf(state.section) === -1 || !Array.isArray(state.details)) return;
+    // A native CGI navigation may reconstruct the page. Routes and disclosure
+    // state can be restored then, but never reopen an old report payload.
+    var sameDocument = state.scope === uiHistoryId;
+    var reopenReport = sameDocument && state.modal;
     navigationEpoch += 1; uiRestoring = true;
     try {
-      if (!state.modal && uiDialog.open) { reportSequence += 1; setView('operation-result', false, true); }
+      if (!reopenReport && uiDialog.open) { reportSequence += 1; setView('operation-result', false, true); }
       uiApplySection(state.section);
       var saved = new Map(state.details);
       all('details').forEach(function (details) {
@@ -510,7 +517,7 @@
         // Do not reopen a disclosure that the backend marked unavailable.
         if (key && saved.has(key) && !details.hidden && details.open !== saved.get(key)) details.open = saved.get(key);
       });
-      if (state.modal && byId('operation-result').childElementCount) { setView('operation-result', true, false); uiShowResult(); }
+      if (reopenReport && byId('operation-result').childElementCount) { setView('operation-result', true, false); uiShowResult(); }
       root.scrollTo(0, state.scroll || 0);
     } finally { uiRestoring = false; }
   }
@@ -524,6 +531,10 @@
       var summary = el('summary', 'Details und Aktionen');
       actions.before(disclosure); disclosure.append(summary, actions);
     });
+    if (uiInitialDetails && byId('backup-list-body').querySelector('.hb-backup-details')) {
+      all('#backup-list-body details').forEach(function (details) { var key = uiDetailsKey(details); if (uiInitialDetails.has(key) && !details.hidden) details.open = uiInitialDetails.get(key); });
+      uiInitialDetails = null; uiRemember();
+    }
   }
   function uiUpdateLive(active, state, phase) {
     if (!uiLive) return;
@@ -572,13 +583,15 @@
       if (uiCompact) { uiEnhanceRows(app); app.querySelector('.topbar-actions').prepend(uiPreflight); }
       else { uiPreflightHome.after(uiPreflight); all('.hb-backup-details').forEach(function (d) { d.before(d.querySelector('.row-actions')); d.remove(); }); }
       uiLive.hidden = !uiCompact || !uiActiveTask;
-      uiRemember();
+      if (!uiInitialDetails) uiRemember();
     }
     // Initial route is derived from the real CGI destination, including no-JS
     // file/restore links and a resumed active task.
-    var hash = root.location.hash.slice(1);
+    var hash = root.location.hash.slice(1), savedUI = root.history.state && root.history.state.hostbackupUI;
+    if (uiCompact && savedUI && Array.isArray(savedUI.details)) uiInitialDetails = new Map(savedUI.details);
     uiSection = uiSectionOf(byId(hash)) || (byId('restore-panel') || byId('backup-browser') ? 'backups' : currentTask ? 'task-monitor' : 'operational-overview');
     layout();
+    if (uiInitialDetails) all('details').forEach(function (details) { var key = uiDetailsKey(details); if (uiInitialDetails.has(key) && !details.hidden) details.open = uiInitialDetails.get(key); });
     uiSwitch.addEventListener('click', function () {
       if (uiDialog.open) uiHideResult();
       uiCompact = !uiCompact; try { root.sessionStorage.setItem('hostbackup-layout', uiCompact ? 'compact' : 'classic'); } catch (ignore) {}

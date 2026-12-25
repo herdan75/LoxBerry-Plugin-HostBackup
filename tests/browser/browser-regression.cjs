@@ -1873,6 +1873,14 @@ async function checkCompactNavigation(newPage,base) {
       await modal.waitFor({state:'hidden'});
       assert.equal(await details.evaluate(e=>e.open),true,'closing report retains parent');
       assert.equal(await extra.evaluate(e=>e.open),true);
+      if(width===350) {
+        await Promise.all([page.waitForURL(/browse_id=fixture-ok/),row.getByRole('button',{name:'Dateien',exact:true}).click()]);
+        await app.locator('#backup-browser').waitFor({state:'visible'});
+        await page.goBack();
+        await app.locator('#backups').waitFor({state:'visible'});
+        await details.waitFor({state:'visible'});
+        assert.equal(await details.evaluate(e=>e.open),true,'native browse navigation Back restores selected backup disclosure');
+      }
       await nav.getByRole('link',{name:'Protokolle',exact:true}).click();
       await app.locator('#task-monitor').waitFor({state:'visible'});
       await page.goBack();
