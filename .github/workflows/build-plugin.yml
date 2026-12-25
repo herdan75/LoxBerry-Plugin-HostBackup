@@ -87,7 +87,8 @@ jobs:
           path: LoxBerryHostBackup_*.zip
 
   qualification:
-    if: github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
+    # Run read-only qualification on this isolated UI candidate as well; no release is triggered.
+    if: github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'release' || (github.event_name == 'pull_request' && github.head_ref == 'codex/ui-navigation-20261225' && github.event.pull_request.head.repo.full_name == github.repository)
     uses: ./.github/workflows/qualify-hostbackup.yml
     permissions:
       contents: read
